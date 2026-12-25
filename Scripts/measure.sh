@@ -1,6 +1,6 @@
 #!/bin/bash
-# 用 100 个源、5 万篇文章的临时资料库测量体积、启动时间、内存和空闲 CPU。约 1 分钟。
-# 测试副本使用单独的 Bundle ID 和临时目录，不接触正式数据，结束后全部清除。
+# Measure app size, launch time, memory, and idle CPU with 100 feeds and 50,000 articles in about a minute.
+# Use a separate bundle ID and temporary directory to protect user data. Clean up the test copy afterward.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source Scripts/common.sh
@@ -38,7 +38,7 @@ for run in 1 2 3; do
 done
 sleep 6
 echo "主进程内存    $(footprint -p "$pid" 2>/dev/null | sed -n 's/.*Footprint: \([0-9.]* [KMG]B\).*/\1/p' | head -1)"
-sleep 20   # 等启动后的图标查找等一次性工作结束
+sleep 20   # Wait for one-time startup tasks such as icon discovery to finish.
 seconds() { ps -o cputime= -p "$pid" | awk -F: '{print $(NF-1)*60+$NF}'; }
 before=$(seconds); sleep 20; after=$(seconds)
 echo "空闲 CPU      $(echo "$before $after" | awk '{printf "%.2f%%", ($2-$1)/20*100}')"

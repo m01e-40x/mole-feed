@@ -1,6 +1,6 @@
 import Foundation
 
-// 用法：molefeed-cli <资料库目录> import <文件.opml> | refresh | stats | search <词>
+// Usage: molefeed-cli <library-directory> import <file.opml> | refresh | stats | search <term>
 let args = CommandLine.arguments
 guard args.count >= 3 else { print("usage: molefeed-cli <library> import <opml> | refresh | stats | search <text>"); exit(2) }
 do {

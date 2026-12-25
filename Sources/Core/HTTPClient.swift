@@ -5,7 +5,7 @@ struct HTTPReply: Sendable {
     var headers: [String: String]
     var data: Data
     var finalURL: URL
-    /// 依次经过的跳转状态码。
+    /// Redirect status codes in encounter order.
     var redirects: [Int]
 
     func header(_ name: String) -> String? { headers[name.lowercased()] }
@@ -23,8 +23,8 @@ enum HTTPError: Error, LocalizedError {
     }
 }
 
-/// URLSession 的薄封装：限制大小、记录跳转，不在磁盘留下缓存或 Cookie。
-/// 使用系统代理设置。
+/// Wrap URLSession to limit response size, track redirects, and keep caches and cookies off disk.
+/// Use the system proxy settings.
 final class HTTPClient: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     private struct Job {
         var data = Data()
@@ -61,7 +61,7 @@ final class HTTPClient: NSObject, URLSessionDataDelegate, @unchecked Sendable {
         let handle = Handle(), ready = request
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { c in
-                // 在已关闭的会话上创建任务会抛出无法捕获的异常，因此与 shutdown 互斥。
+                // Serialize task creation with shutdown because creating a task on a closed session raises an uncatchable exception.
                 let started = lock.withLock { () -> Bool in
                     guard !closed, !handle.cancelled else { return false }
                     let task = session.dataTask(with: ready)
@@ -77,7 +77,7 @@ final class HTTPClient: NSObject, URLSessionDataDelegate, @unchecked Sendable {
         }
     }
 
-    /// 取消全部请求；之后的请求直接报错。
+    /// Cancel all requests and reject future requests immediately.
     func shutdown() {
         lock.withLock {
             guard !closed else { return }

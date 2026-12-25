@@ -53,18 +53,18 @@ func networkChecks() async {
         equal(try await value("SELECT count(*) FROM feed WHERE id=\(moved) AND url LIKE '%/new'"), 1, "second permanent redirect updates the address")
         equal(try await value("SELECT count(*) FROM feed WHERE id=\(temp) AND url LIKE '%/temp'"), 1, "temporary redirect does not")
 
-        // 刚抓过时没有到期的源；剩余时间在 5 分钟以内的算到期。
+        // No feeds are due immediately after a fetch. Feeds due within five minutes count as due.
         equal(await c.isDue(), false, "nothing is due right after a refresh")
         try await l.store.execute("UPDATE feed SET next_fetch_at=\(Date().timestamp + 240) WHERE id=\(same)")
         equal(await c.isDue(), true, "due within five minutes counts")
 
-        // 同一主机同时只有一个请求。
+        // Allow only one request per host at a time.
         for i in 0..<6 { _ = try await add("/slow?n=\(100 + i)") }
         server.reset()
         _ = await c.refreshDue()
         equal(server.peak, 1, "one request per host at a time")
 
-        // 短暂返回 410 后恢复，内容没有变化。
+        // The feed recovers after a brief HTTP 410 response with its content unchanged.
         let back = try await add("/revived")
         _ = await c.refresh([back])
         revived.on = false
@@ -75,7 +75,7 @@ func networkChecks() async {
         _ = await c.refresh([back])
         equal(try await value("SELECT stopped FROM feed WHERE id=\(back)"), 0, "and success resumes automatic refresh")
 
-        // 限流后整个主机暂停，其余源不计错误。
+        // Rate limiting pauses the entire host without counting failures for the remaining feeds.
         let limited = try await add("/limited", host: "localhost")
         let sibling = try await add("/same?other", host: "localhost")
         try await l.store.execute("UPDATE feed SET next_fetch_at=1 WHERE id=\(sibling)")
@@ -115,7 +115,7 @@ func networkChecks() async {
     }
 
     await section("Images") {
-        // 1×1 之外的真实小图：120×90 的 BMP。
+        // Use a real 120×90 BMP in addition to the 1×1 image.
         func bmp(_ w: Int, _ h: Int) -> Data {
             let stride = (w * 3 + 3) / 4 * 4, size = 54 + stride * h
             var d = Data("BM".utf8)
@@ -148,7 +148,7 @@ func networkChecks() async {
         check(body != nil, "retries with a referer only after being refused")
         equal(server.requests.map { $0.headers["referer"] ?? "-" }, ["-", "https://site.example/"], "first request has no referer")
         equal(ImagePipeline.thumbnailURL("https://mmbiz.qpic.cn/mmbiz_png/abc/0?wx_fmt=png"), "https://mmbiz.qpic.cn/mmbiz_png/abc/300?wx_fmt=png", "small WeChat image")
-        // 离开文章后立即取消下载。
+        // Cancel downloads immediately when leaving an article.
         let began = Date(), slow = Task { await p.body(server.url("/hang"), referer: nil) }
         try await Task.sleep(for: .milliseconds(100))
         slow.cancel()
@@ -156,7 +156,7 @@ func networkChecks() async {
         check(-began.timeIntervalSinceNow < 1.5, "abandoned image is cancelled")
         do { _ = try await p.findIcon(feedURL: server.url("/x"), siteURL: server.url("/down"), imageURL: nil); check(false, "icon retry") } catch { check(true, "unreachable site: look for the icon again later") }
         equal(try await p.findIcon(feedURL: server.url("/x"), siteURL: server.url("/none"), imageURL: nil), nil, "site without an icon")
-        // 查找图标期间关闭资料库不会崩溃。
+        // Closing the library during icon discovery must not crash the app.
         async let icons: Void = withTaskGroup(of: Void.self) { g in for n in 0..<12 { g.addTask { _ = try? await p.findIcon(feedURL: server.url("/x\(n)"), siteURL: server.url("/hang"), imageURL: nil) } } }
         try await Task.sleep(for: .milliseconds(50))
         await p.close()

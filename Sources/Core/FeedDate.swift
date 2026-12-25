@@ -1,6 +1,6 @@
 import Foundation
 
-/// 宽容的日期解析。DateFormatter 会把两位年份解析成公元 26 年，因此手写。
+/// Parse dates manually to tolerate varied formats. DateFormatter can read a two-digit year as AD 26.
 enum FeedDate {
     private static let months = ["jan": 1, "feb": 2, "mar": 3, "apr": 4, "may": 5, "jun": 6,
                                  "jul": 7, "aug": 8, "sep": 9, "oct": 10, "nov": 11, "dec": 12]
@@ -14,9 +14,9 @@ enum FeedDate {
     private static let american = re(#"([A-Za-z]{3})[A-Za-z]*\.?\s+([0-9]{1,2}),?\s+([0-9]{4})(?:[\s,]+"# + time + zone + ")?")
     private static let iso = re(#"([0-9]{4})[-/.年]([0-9]{1,2})[-/.月]([0-9]{1,2})日?(?:[T\s]+"# + time + zone + ")?")
 
-    /// - Parameter defaultOffset: 日期没有写时区时使用的偏移（分钟）。
+    /// - Parameter defaultOffset: Offset in minutes for dates without a time zone.
     static func parse(_ input: String, defaultOffset: Int = 0) -> Timestamp? {
-        // 全角数字和标点转为半角。正则只接受 ASCII 数字，因此下面的 Int(...)! 不会失败。
+        // Normalize full-width digits and punctuation. The regex accepts only ASCII digits, so Int(...)! below is safe.
         let s = input.trimmed.precomposedStringWithCompatibilityMapping
         let range = NSRange(s.startIndex..., in: s)
         func groups(_ m: NSTextCheckingResult) -> [String?] {
@@ -43,7 +43,7 @@ enum FeedDate {
         return days(y, mo, d) * 86_400 + Int64(h * 3600 + mi * 60 + sec - offset * 60)
     }
 
-    /// 接受 “+08:00”“+0800”“+8”“GMT+8” 和时区缩写。
+    /// Accept “+08:00”, “+0800”, “+8”, “GMT+8”, and time zone abbreviations.
     private static func parseZone(_ z: String) -> Int? {
         guard let i = z.firstIndex(where: { $0 == "+" || $0 == "-" }) else { return zones[z.lowercased()] }
         let digits = z[i...].dropFirst().filter { $0 != ":" }
@@ -53,7 +53,7 @@ enum FeedDate {
         return z[i] == "-" ? -total : total
     }
 
-    /// 公历日期到 1970-01-01 的天数。
+    /// Days since 1970-01-01 for a Gregorian date.
     private static func days(_ y: Int, _ m: Int, _ d: Int) -> Int64 {
         let y = m <= 2 ? y - 1 : y
         let era = y / 400, yoe = y - era * 400

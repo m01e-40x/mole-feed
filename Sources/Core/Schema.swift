@@ -2,7 +2,7 @@ import Foundation
 import SQLite3
 
 enum Schema {
-    /// 解析规则改变时加一；所有源会忽略缓存校验值，重新完整抓取一次。
+    /// Increment when parsing rules change to force one full fetch of every feed without cache validators.
     static let parserVersion: Int64 = 1
 
     enum Failure: Error, LocalizedError {
@@ -62,7 +62,7 @@ enum Schema {
       feed_id INTEGER NOT NULL REFERENCES feed(id) ON DELETE CASCADE,
       position REAL NOT NULL, PRIMARY KEY(folder_id, feed_id)) WITHOUT ROWID;
 
-    -- 文章编号不可复用，否则全文索引可能指向另一篇文章。
+    -- Never reuse article IDs or the full-text index could point to a different article.
     CREATE TABLE article(
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       feed_id INTEGER NOT NULL REFERENCES feed(id) ON DELETE RESTRICT,
@@ -83,7 +83,7 @@ enum Schema {
       PRIMARY KEY(feed_id, key)) WITHOUT ROWID;
     CREATE INDEX alias_article ON article_alias(article_id);
 
-    -- 已清理文章的标识，防止它们再次出现时又变成未读。
+    -- Keep identifiers of purged articles so they stay read if they reappear.
     CREATE TABLE deleted_article(
       feed_id INTEGER NOT NULL REFERENCES feed(id) ON DELETE CASCADE, key TEXT NOT NULL,
       PRIMARY KEY(feed_id, key)) WITHOUT ROWID;

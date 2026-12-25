@@ -21,7 +21,7 @@ func section(_ name: String, _ body: () async throws -> Void) async {
     do { try await body() } catch { Checks.shared.record(false, name, "threw \(error)") }
 }
 
-/// 本次运行的临时文件都放在这里，结束时整个删除。
+/// Keep all temporary files for this run here and remove the directory afterward.
 let workspace = FileManager.default.temporaryDirectory.appending(path: "molefeed-checks-\(getpid())", directoryHint: .isDirectory)
 
 func temporary() throws -> URL {
@@ -30,7 +30,7 @@ func temporary() throws -> URL {
     return u
 }
 
-/// 只监听本机回环地址的小型 HTTP 服务器。
+/// A small HTTP server listening only on the loopback interface.
 final class LoopbackServer: @unchecked Sendable {
     struct Request { var path: String; var headers: [String: String] }
     struct Response { var status = 200; var headers: [String: String] = [:]; var body = Data(); var delay = 0.0 }
@@ -67,7 +67,7 @@ final class LoopbackServer: @unchecked Sendable {
     private func read(_ c: NWConnection, _ buffer: Data) {
         c.receive(minimumIncompleteLength: 1, maximumLength: 65536) { data, _, done, _ in
             let all = buffer + (data ?? Data())
-            // 不支持 TLS：收到握手立即断开，而不是让客户端等到超时。
+            // TLS is unsupported. Close the connection on handshake to avoid a client timeout.
             if all.first == 0x16 { c.forceCancel(); return }
             guard let end = all.range(of: Data("\r\n\r\n".utf8)) else { if done { c.cancel() } else { self.read(c, all) }; return }
             let lines = String(decoding: all[..<end.lowerBound], as: UTF8.self).components(separatedBy: "\r\n")

@@ -8,7 +8,7 @@ struct FetchMetadata: Sendable {
     var finalURL: String?
 }
 
-/// 唯一的数据库写入者。
+/// The sole database writer.
 actor Store {
     private let db: Connection
 
@@ -17,18 +17,18 @@ actor Store {
         try Schema.prepare(db, backupTo: backup)
     }
 
-    /// 关闭后所有操作都会报错；重新打开需要新建 Library。
+    /// All operations fail after closing. Create a new Library to reopen the database.
     func close() {
         try? db.exec("PRAGMA wal_checkpoint(TRUNCATE)")
         db.close()
     }
 
-    // MARK: 入库
+    // MARK: Ingestion
 
     struct IngestResult: Sendable { var inserted = 0; var updated = 0 }
 
-    /// 一次抓取的文章、缓存校验值和下次抓取时间在同一事务中写入，
-    /// 不会出现“服务器说没有变化，但本地其实没存成功”的情况。
+    /// Commit articles, cache validators, and the next fetch time in one transaction.
+    /// This prevents a “not modified” response from hiding a failed local write.
     func ingest(feedID: Int64, feed parsed: ParsedFeed, meta: FetchMetadata, now: Timestamp, nextFetch: Timestamp) throws -> IngestResult {
         struct Known { var title: String; var site: String?; var url: String; var first: Bool }
         guard let known = try db.one("SELECT title, site_url, url, last_parsed_at IS NULL, unfollowed_at FROM feed WHERE id=?", feedID,
@@ -88,8 +88,8 @@ actor Store {
         if let a = try db.one("SELECT id, content_hash FROM article WHERE feed_id=? AND identity_key=?", feedID, key.identity, map: map) { return a }
         if let a = try db.one("SELECT a.id, a.content_hash FROM article_alias x JOIN article a ON a.id=x.article_id WHERE x.feed_id=? AND x.key=?",
                               feedID, key.identity, map: map) { return a }
-        // guid 变了但链接和标题都没变：视为同一篇，记下别名。
-        // 发布时间明显不同的除外：有的源每天用同样的标题和链接发布新内容。
+        // If only the GUID changed and the link and title still match, record the new GUID as an alias.
+        // Exclude widely separated publication dates because some feeds reuse the same title and link daily.
         var same: (id: Int64, hash: Data?)?
         if let link = key.link {
             same = try db.one("""
@@ -127,7 +127,7 @@ actor Store {
     private func insert(_ feedID: Int64, _ item: ParsedItem, _ key: Identity.Key, _ link: String?, _ base: URL?, _ hash: Data,
                         order: Int, now: Timestamp, initial: Bool) throws {
         let d = derive(item, base)
-        // 没有日期或日期在未来时，按抓取时间排列，并保持源内的先后顺序。
+        // Sort missing or future dates by fetch time, preserving the order within the feed.
         let date = item.published.flatMap { $0 > now + 600 ? nil : min($0, now) } ?? now - Timestamp(order)
         let read = initial && date < now - Tuning.initialUnreadDays * Tuning.day
         try db.run("""
@@ -140,7 +140,7 @@ actor Store {
         try index(id, d.title, item.author, d.text)
     }
 
-    /// 文章被作者修改：更新内容，但不改变已读、收藏和排序位置。
+    /// Apply author edits without changing read status, saved status, or sort order.
     private func update(_ id: Int64, _ item: ParsedItem, _ link: String?, _ base: URL?, _ hash: Data) throws {
         var item = item
         if item.html.trimmed.isEmpty { item.html = try db.one("SELECT html FROM article_content WHERE article_id=?", id) { $0.text(0) } ?? "" }
@@ -151,13 +151,13 @@ actor Store {
         try index(id, d.title, item.author, d.text)
     }
 
-    /// contentless 索引不能只更新部分列，必须整行替换。
+    /// A contentless index requires replacing the entire row even when only some columns change.
     private func index(_ id: Int64, _ title: String, _ author: String?, _ text: String) throws {
         try db.run("INSERT OR REPLACE INTO article_fts(rowid,title,author,body) VALUES(?,?,?,?)",
                    id, SearchText.index(title), SearchText.index(author ?? ""), SearchText.index(text))
     }
 
-    /// 删除文章的唯一入口：先删索引，再留下标识，最后删除文章。
+    /// All deletions go through here. Remove the index entry, retain the identifiers, then delete the article.
     private func deleteArticles(_ ids: [Int64], keepTombstones: Bool) throws {
         let json = jsonIDs(ids)
         try db.run("DELETE FROM article_fts WHERE rowid IN (SELECT value FROM json_each(?))", json)
@@ -168,7 +168,7 @@ actor Store {
         try db.run("DELETE FROM article WHERE id IN (SELECT value FROM json_each(?))", json)
     }
 
-    // MARK: 抓取状态
+    // MARK: Fetch status
 
     struct FetchTarget: Sendable {
         var id: Int64
@@ -190,7 +190,7 @@ actor Store {
     }
 
     private func targets(_ condition: String, _ args: [SQLBindable?], _ now: Timestamp) throws -> [FetchTarget] {
-        // 每 8 天忽略一次校验值，防止有的服务器永远回答“没有变化”。
+        // Skip validators every eight days in case a server always returns “not modified”.
         let fresh = now - 8 * Tuning.day
         return try db.query("""
             SELECT id, url, iif(validators_at>?,etag,NULL), iif(validators_at>?,last_modified,NULL),
@@ -203,7 +203,7 @@ actor Store {
     }
 
     func markUnchanged(_ id: Int64, now: Timestamp, nextFetch: Timestamp) throws {
-        // 因 410 停止的源恢复后继续自动刷新；源自己声明停更的（没有错误计数）保持不变。
+        // Resume automatic refresh for recovered HTTP 410 feeds. Leave self-declared inactive feeds (no errors) alone.
         try db.run("""
             UPDATE feed SET last_attempt_at=?, last_success_at=?, next_fetch_at=?, stopped=iif(error_count>0,0,stopped),
               error_count=0, first_error_at=NULL, last_error=NULL WHERE id=?
@@ -217,7 +217,7 @@ actor Store {
             """, now, nextFetch, now, message, stop, id)
     }
 
-    /// 本轮没有真正请求的源：不计错误，稍后再试。
+    /// Retry feeds that received no request this round without counting a failure.
     func postpone(_ ids: [Int64], until: Timestamp) throws {
         try db.run("UPDATE feed SET next_fetch_at=? WHERE id IN (SELECT value FROM json_each(?))", until, jsonIDs(ids))
     }
@@ -233,14 +233,14 @@ actor Store {
 
     func setIcon(_ id: Int64, _ url: String?) throws { try db.run("UPDATE feed SET icon_url=? WHERE id=?", url, id) }
 
-    /// 用户改变刷新间隔后，让等待中的源立即按新间隔计算。
+    /// Recalculate pending refresh times as soon as the user changes the interval.
     func reschedule(interval: Timestamp) throws {
         try db.run("UPDATE feed SET next_fetch_at=min(next_fetch_at, last_success_at+?) WHERE error_count=0 AND last_success_at IS NOT NULL", interval)
     }
 
-    // MARK: 阅读状态
+    // MARK: Reading status
 
-    /// - Parameter history: 是否计入 “Recently read”。批量操作不计入。
+    /// - Parameter history: Whether to include this in “Recently read”. Bulk actions are excluded.
     func setRead(_ ids: [Int64], _ read: Bool, history: Bool, now: Timestamp = Date().timestamp) throws {
         let json = jsonIDs(ids)
         if read {
@@ -254,7 +254,7 @@ actor Store {
         try db.run("UPDATE article SET saved_at=? WHERE id=?", saved ? now : nil, id)
     }
 
-    /// 返回实际被改动的文章，供撤销使用。
+    /// Return the articles that actually changed so the action can be undone.
     func markAllRead(_ scope: Scope, upTo maxID: Int64, olderThan: Timestamp?, now: Timestamp = Date().timestamp) throws -> [Int64] {
         let (condition, args) = Queries.filter(scope, now: now)
         return try db.query("UPDATE article SET is_read=1 WHERE is_read=0 AND id<=? AND sort_date<? AND \(condition) RETURNING id",
@@ -266,24 +266,24 @@ actor Store {
                    scope.key, v.layout.rawValue, v.oldestFirst, v.unreadOnly)
     }
 
-    // MARK: 每日清理
+    // MARK: Daily cleanup
 
     func maintain(now: Timestamp, autoRead: Bool) throws {
         let last = try db.int("SELECT value FROM meta WHERE key='maintained_at'")
         guard now - last > 20 * 3600 else { return }
         try db.transaction {
             if autoRead { try db.run("UPDATE article SET is_read=1 WHERE is_read=0 AND fetched_at<?", now - Tuning.autoReadDays * Tuning.day) }
-            // 只清理已不在源当前内容中的文章；以最近一次完整解析为准。
+            // Only clean up articles absent from the most recent complete parse of the feed.
             let old = try db.query("""
                 SELECT a.id FROM article a JOIN feed f ON f.id=a.feed_id
                 WHERE a.is_read=1 AND a.saved_at IS NULL AND a.sort_date<? AND a.last_seen<? AND a.last_seen<f.last_parsed_at
                 """, now - Tuning.purgeDays * Tuning.day, now - 7 * Tuning.day) { $0.int(0) }
             try deleteArticles(old, keepTombstones: true)
-            // 取消关注超过一天的源：没有收藏文章就彻底删除，否则只保留收藏。
+            // A day after unfollowing, keep only saved articles and delete the feed if none remain.
             for id in try db.query("SELECT id FROM feed WHERE unfollowed_at<?", now - Tuning.day, map: { $0.int(0) }) {
                 try deleteArticles(try db.query("SELECT id FROM article WHERE feed_id=? AND saved_at IS NULL", id) { $0.int(0) }, keepTombstones: false)
                 if try db.int("SELECT count(*) FROM article WHERE feed_id=?", id) == 0 { try db.run("DELETE FROM feed WHERE id=?", id) } else {
-                    // 以后重新关注时按首次抓取处理。
+                    // Treat a later subscription as a first fetch.
                     try db.run("UPDATE feed SET etag=NULL, last_modified=NULL, validators_at=NULL, body_hash=NULL, last_parsed_at=NULL WHERE id=?", id)
                 }
             }
@@ -292,7 +292,7 @@ actor Store {
         try db.exec("PRAGMA optimize")
     }
 
-    // MARK: 订阅
+    // MARK: Subscriptions
 
     enum FollowResult: Sendable, Equatable { case added(Int64), restored(Int64), existing(Int64)
         var id: Int64 { switch self { case .added(let i), .restored(let i), .existing(let i): i } }
@@ -324,7 +324,7 @@ actor Store {
 
     struct ImportResult: Sendable { var added: [Int64] = []; var existing = 0 }
 
-    /// 只新增，不改动已有的源。
+    /// Add new feeds only. Leave existing feeds unchanged.
     func importOPML(_ opml: OPMLResult, now: Timestamp = Date().timestamp) throws -> ImportResult {
         try db.transaction {
             var out = ImportResult(), folderIDs: [String: Int64] = [:]
@@ -347,7 +347,7 @@ actor Store {
 
     func rename(feed id: Int64, _ name: String?) throws { try db.run("UPDATE feed SET custom_title=? WHERE id=?", name?.trimmed.nonEmpty, id) }
 
-    /// 更换地址；保留文章和已读状态。地址已被其他源使用时返回 false。
+    /// Change the URL while preserving articles and read status. Return false if another feed uses that URL.
     @discardableResult
     func changeURL(_ id: Int64, _ url: String) throws -> Bool {
         if let (other, _) = try existingFeed(url), other != id { return false }
@@ -358,7 +358,7 @@ actor Store {
         return true
     }
 
-    /// 服务器永久迁移后更新地址；校验值仍然有效。新地址已订阅时保持不变。
+    /// Keep validators after a permanent redirect. Update the URL only if the destination isn't already followed.
     func replaceURL(_ id: Int64, _ url: String) throws {
         if let (other, _) = try existingFeed(url), other != id { return }
         try db.run("UPDATE feed SET url=?, pending_redirect=NULL WHERE id=?", url, id)
@@ -379,7 +379,7 @@ actor Store {
         return db.lastInsertID
     }
 
-    /// 重名时返回 false。
+    /// Return false if the name is already taken.
     func rename(folder id: Int64, _ name: String) throws -> Bool {
         if try db.int("SELECT count(*) FROM folder WHERE name=? AND id<>?", name, id) > 0 { return false }
         try db.run("UPDATE folder SET name=? WHERE id=?", name, id)
@@ -396,7 +396,7 @@ actor Store {
         }
     }
 
-    /// 拖动：把源放到目标文件夹（nil 为不归类）的指定位置。`copy` 时保留原来的归属。
+    /// Drop a feed at the specified position in a folder (nil for unfiled). With `copy`, retain its original membership.
     func move(feed id: Int64, from: Int64?, to: Int64?, before: Int64?, copy: Bool) throws {
         try db.transaction {
             if let from, !copy, from != to { try db.run("DELETE FROM feed_folder WHERE folder_id=? AND feed_id=?", from, id) }
@@ -421,10 +421,10 @@ actor Store {
         }
     }
 
-    /// 生成一份完整且一致的数据库副本。
+    /// Create a complete, consistent copy of the database.
     func copy(to path: String) throws { try db.run("VACUUM INTO ?", path) }
 
-    /// 仅供测试检查内部一致性。
+    /// Check internal consistency in tests only.
     func inspect(_ sql: String) throws -> Int64 { try db.int(sql) }
     func execute(_ sql: String) throws { try db.exec(sql) }
 }

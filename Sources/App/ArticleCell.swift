@@ -1,6 +1,6 @@
 import AppKit
 
-/// 文章行。文字直接绘制，滚动时不产生子视图和自动布局开销。
+/// Draw article text directly to avoid the cost of subviews and Auto Layout while scrolling.
 final class ArticleCell: NSView {
     private(set) var row: ArticleRow?
     private var style = ListLayout.magazine
@@ -121,7 +121,7 @@ final class ArticleCell: NSView {
     private func drawMagazine(_ r: ArticleRow, _ color: NSColor) {
         let thumb = NSRect(x: 12, y: 13, width: Theme.thumb.width, height: Theme.thumb.height)
         if !hasImage {
-            // 没有图片时用源图标占位，保持标题对齐。
+            // Use the feed icon as a placeholder to keep titles aligned when an image is missing.
             Theme.placeholder.setFill()
             NSBezierPath(roundedRect: thumb, xRadius: 6, yRadius: 6).fill()
             if let i = iconImage {
@@ -129,7 +129,7 @@ final class ArticleCell: NSView {
             }
         }
         let x = thumb.maxX + 20, width = max(60, bounds.width - x - 12)
-        // 标题让出悬停按钮的位置。
+        // Leave room for hover buttons beside the title.
         let titleWidth = max(60, width - 104)
         let title = attributed(r.title, Theme.rowTitle, color, line: 20, wrap: true)
         title.addAttribute(.kern, value: -0.2, range: NSRange(location: 0, length: title.length))

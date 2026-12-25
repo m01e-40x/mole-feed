@@ -1,5 +1,5 @@
 #!/bin/bash
-# 用法：test.sh [--bench]   离线运行全部检查；--bench 另外用 20 万篇文章测量查询耗时。
+# Usage: test.sh [--bench]. Run all checks offline. Add --bench to time queries over 200,000 articles.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source Scripts/common.sh
@@ -11,7 +11,7 @@ optimize=(-Onone)
 if [ "${1:-}" = "--bench" ]; then groups+=(bench); optimize=(-O -wmo -num-threads 8); fi
 xcrun swiftc "${flags[@]}" "${optimize[@]}" -j8 -module-name MoleFeedChecks Sources/Core/*.swift Tests/*.swift -o "$stage/checks"
 
-# 各组互不依赖，同时运行；输出按组显示。
+# Run independent groups in parallel and print results by group.
 pids=()
 for g in "${groups[@]}"; do "$stage/checks" "$g" >"$stage/$g.log" 2>&1 & pids+=($!); done
 status=0

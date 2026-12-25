@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// 在窗口层统一处理单键快捷键：无论焦点在列表还是正文，都同样有效。
+/// Handle single-key shortcuts at the window level so they work in both the list and the reader.
 final class MainWindow: NSWindow {
     var keyHandler: ((NSEvent) -> Bool)?
     override func sendEvent(_ event: NSEvent) {
@@ -106,7 +106,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSSplitV
         if let t = model.toast { toast.set(t); toast.isHidden = false; layout() } else { toast.isHidden = true }
     }
 
-    // MARK: 侧栏
+    // MARK: Sidebar
 
     func toggleSidebar() {
         Settings.sidebarHidden.toggle()
@@ -134,11 +134,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSSplitV
     func splitView(_ s: NSSplitView, constrainMaxCoordinate m: CGFloat, ofSubviewAt i: Int) -> CGFloat { min(440, s.bounds.width - 480) }
     func splitView(_ s: NSSplitView, shouldAdjustSizeOfSubview v: NSView) -> Bool { v !== sidebar.view }
     func splitViewDidResizeSubviews(_ n: Notification) {
-        // 只记录用户拖动分隔线的结果。
+        // Save the divider position only after a user drag.
         if n.userInfo?["NSSplitViewDividerIndex"] != nil, !Settings.sidebarHidden, sidebar.view.frame.width >= 200 { Settings.sidebarWidth = sidebar.view.frame.width }
     }
 
-    // MARK: 弹出层
+    // MARK: Overlays
 
     func showGoTo() {
         guard model.phase == .ready else { return }
@@ -170,11 +170,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSSplitV
         if let f = urls.first(where: \.isFileURL) { actions.importOPML(f) } else if let u = urls.first { actions.follow(u.absoluteString) }
     }
 
-    // MARK: 键盘
+    // MARK: Keyboard
 
     private func handleKey(_ e: NSEvent) -> Bool {
         guard model.phase == .ready, window?.attachedSheet == nil, goTo == nil else { return false }
-        // 正在输入文字时不拦截。
+        // Let text input pass through.
         if window?.firstResponder is NSTextView { return false }
         let mods = e.modifierFlags.intersection([.command, .control, .option])
         guard mods.isEmpty else { return false }
@@ -186,8 +186,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSSplitV
         case 36, 76: // Return
             if model.rows.isEmpty || model.caughtUp { list.performEmptyAction() } else { model.toggleOpen() }
             return true
-        case 49: // 空格
-            // 到末尾后要重新按一次才换篇；按住不放只滚动。
+        case 49: // Space
+            // Holding the key only scrolls. At the end, press again to advance to the next article.
             let held = e.isARepeat, id = model.openID
             if open { Task { if await reader.page(shift ? -1 : 1), !shift, !held, model.openID == id { model.step(1, open: true) } } } else { list.scrollPage(shift ? -1 : 1) }
             return true
@@ -195,7 +195,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSSplitV
         case 126: if open { reader.line(-1) } else { model.step(-1, open: false) }; return true
         default: break
         }
-        // 用按键对应的字母判断，不受中文输入法和大写锁定影响。
+        // Use the letter on the key so Chinese input methods and Caps Lock don't affect shortcuts.
         guard let c = (e.characters(byApplyingModifiers: shift ? .shift : []) ?? e.charactersIgnoringModifiers)?.lowercased() else { return false }
         if let g = pendingG {
             pendingG = nil
@@ -239,11 +239,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSSplitV
         return true
     }
 
-    // MARK: 窗口
+    // MARK: Window
 
     func windowWillReturnUndoManager(_ w: NSWindow) -> UndoManager? { model.undo }
 
-    /// 关闭窗口后继续在后台刷新，同时释放界面占用的内存。
+    /// Release UI memory when the window closes and keep refreshing in the background.
     func windowWillClose(_ n: Notification) {
         Task {
             await reader.releaseWeb()
@@ -264,7 +264,7 @@ extension ArticleListViewController {
     func performEmptyAction() { _ = view.subviews.compactMap { $0 as? EmptyStateView }.first?.performPrimary() }
 }
 
-/// SwiftUI 弹窗。焦点在输入框时 Esc 也能关闭。
+/// A SwiftUI dialog that Esc can close even when a text field has focus.
 private final class SheetWindow: NSWindow {
     func dismiss() { sheetParent?.endSheet(self) }
     override func cancelOperation(_ sender: Any?) { dismiss() }
@@ -272,7 +272,7 @@ private final class SheetWindow: NSWindow {
 
 private final class SplitView: NSSplitView { override var dividerColor: NSColor { Theme.separator } }
 
-/// 接受拖入的 OPML 文件和网址。
+/// Accept dropped OPML files and URLs.
 private final class DropView: FlatView {
     var onLayout: (() -> Void)?
     var onDrop: (([URL]) -> Void)?

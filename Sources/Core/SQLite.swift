@@ -5,7 +5,7 @@ struct SQLiteError: Error, LocalizedError {
     let code: Int32
     let message: String
     var errorDescription: String? { "Database error \(code): \(message)" }
-    /// 存储介质不可用（例如硬盘被拔掉），而不是语句本身有错。
+    /// The storage device is unavailable (for example, a disconnected drive). The statement itself is valid.
     var isStorageFailure: Bool {
         [SQLITE_IOERR, SQLITE_CANTOPEN, SQLITE_READONLY, SQLITE_FULL, SQLITE_CORRUPT, SQLITE_NOTADB].contains(code & 0xff)
     }
@@ -22,7 +22,7 @@ extension Double: SQLBindable { func bind(_ s: OpaquePointer, _ i: Int32) { sqli
 extension String: SQLBindable {
     func bind(_ s: OpaquePointer, _ i: Int32) {
         var copy = self
-        // 按字节长度绑定，文本中的 NUL 不会造成截断。
+        // Bind by byte length so embedded NUL characters don't truncate text.
         copy.withUTF8 { p in
             let base = p.baseAddress.map { UnsafeRawPointer($0).assumingMemoryBound(to: CChar.self) }
             if let base { sqlite3_bind_text(s, i, base, Int32(p.count), transient) } else { sqlite3_bind_text(s, i, "", 0, transient) }
@@ -35,7 +35,7 @@ extension Data: SQLBindable {
     }
 }
 
-/// 当前结果行。只在 map 闭包内有效。
+/// The current result row is valid only inside the map closure.
 struct Row {
     let s: OpaquePointer
     func isNull(_ i: Int32) -> Bool { sqlite3_column_type(s, i) == SQLITE_NULL }
@@ -54,7 +54,7 @@ struct Row {
     }
 }
 
-/// 一个 SQLite 连接。非线程安全：每个连接只属于一个 actor。
+/// Each SQLite connection belongs to one actor because the connection is not thread-safe.
 final class Connection {
     private var db: OpaquePointer?
     private var cache: [String: OpaquePointer] = [:]
@@ -159,7 +159,7 @@ final class Connection {
     }
 }
 
-/// 把编号数组传给 `json_each(?)`，避免拼接 SQL。
+/// Pass the ID array to `json_each(?)` to avoid constructing SQL strings.
 func jsonIDs<S: Sequence>(_ ids: S) -> String where S.Element == Int64 {
     "[" + ids.map(String.init).joined(separator: ",") + "]"
 }

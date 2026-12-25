@@ -1,6 +1,6 @@
 import AppKit
 
-/// 颜色、字体和尺寸。浅色取自 Feedly 网页的实测值，深色由本应用拟定。
+/// Colors, fonts, and dimensions. Light mode uses measurements from Feedly's web app. Dark mode uses a custom palette.
 enum Theme {
     private static func color(_ light: UInt32, _ dark: UInt32, _ alpha: CGFloat = 1) -> NSColor {
         func make(_ v: UInt32) -> NSColor {
@@ -42,7 +42,7 @@ enum Theme {
         return NSImage(systemSymbolName: name, accessibilityDescription: nil)?.withSymbolConfiguration(c) ?? NSImage()
     }
 
-    /// 0 不显示；1000 起显示 1K+。
+    /// Hide zero counts and display 1K+ for counts of 1,000 or more.
     static func count(_ n: Int) -> String { n <= 0 ? "" : n < 1000 ? "\(n)" : "\(n / 1000)K+" }
 }
 
@@ -75,7 +75,7 @@ enum TimeText {
     }
 }
 
-/// 无边框图标按钮：悬停时显示浅灰底。
+/// A borderless icon button with a light gray background on hover.
 final class IconButton: NSButton {
     private var hovering = false { didSet { needsDisplay = true } }
     var onPress: (() -> Void)?
@@ -125,7 +125,7 @@ final class IconButton: NSButton {
     }
 }
 
-/// 使用自上而下坐标、带动态背景色的视图。
+/// A view with top-down coordinates and a dynamic background color.
 class FlatView: NSView {
     var fill: NSColor? { didSet { needsDisplay = true } }
     init(_ fill: NSColor? = nil) {

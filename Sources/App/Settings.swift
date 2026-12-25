@@ -1,16 +1,16 @@
 import Foundation
 
-/// 用户偏好。只有这些和保存位置记录在 UserDefaults 中，其余数据都在资料库里。
+/// UserDefaults stores only these preferences and the library location. All other data lives in the library.
 enum Settings {
     private static var d: UserDefaults { .standard }
 
-    /// 资料库所在磁盘曾未推出就断开，下次打开时先检查。
+    /// The library drive disconnected without ejecting. Check the library the next time it opens.
     static var checkLibrary: Bool { get { d.bool(forKey: "CheckLibrary") } set { d.set(newValue, forKey: "CheckLibrary") } }
     static func register() {
         d.register(defaults: ["RefreshMinutes": 30, "AutoReadOld": true, "ReaderFontSize": 16, "ReaderSerif": true, "SidebarWidth": 270.0])
     }
 
-    /// 0 表示只手动刷新。
+    /// Zero selects manual refresh only.
     static var refreshMinutes: Int { get { d.integer(forKey: "RefreshMinutes") } set { d.set(newValue, forKey: "RefreshMinutes") } }
     static var autoReadOld: Bool { get { d.bool(forKey: "AutoReadOld") } set { d.set(newValue, forKey: "AutoReadOld") } }
     static var fontSize: Int { get { d.integer(forKey: "ReaderFontSize") } set { d.set(min(max(newValue, 13), 24), forKey: "ReaderFontSize") } }

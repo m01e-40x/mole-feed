@@ -7,7 +7,7 @@ extension EnvironmentValues {
     var closeSheet: @MainActor () -> Void { get { self[CloseSheetKey.self] } set { self[CloseSheetKey.self] = newValue } }
 }
 
-/// 所有弹窗共用的外框。
+/// Shared layout for all dialogs.
 struct SheetFrame<Content: View, Footer: View>: View {
     let title: String
     var width: CGFloat = 480
@@ -26,7 +26,7 @@ struct SheetFrame<Content: View, Footer: View>: View {
     }
 }
 
-// MARK: 关注新源
+// MARK: Following a new feed
 
 @MainActor
 struct FollowView: View {
@@ -75,7 +75,7 @@ struct FollowView: View {
         }
         .onAppear {
             focused = true
-            // 剪贴板中是网址时预填，但不自动请求。
+            // Prefill the field with a URL from the clipboard, but wait for the user before sending a request.
             if address.isEmpty, let s = NSPasteboard.general.string(forType: .string)?.trimmed, s.count < 500, FeedParser.isHTTP(s) { address = s }
         }
         .onDisappear { task?.cancel() }
@@ -125,7 +125,7 @@ struct FollowView: View {
     }
 }
 
-// MARK: 导入
+// MARK: Import
 
 @MainActor
 struct ImportView: View {
@@ -160,7 +160,7 @@ struct ImportView: View {
     }
 }
 
-// MARK: 整理
+// MARK: Organization
 
 @MainActor
 struct OrganizeView: View {
@@ -212,7 +212,7 @@ struct OrganizeView: View {
     }
 }
 
-// MARK: 快捷键总览
+// MARK: Keyboard shortcuts
 
 @MainActor
 struct ShortcutsView: View {
@@ -245,7 +245,7 @@ struct ShortcutsView: View {
     }
 }
 
-// MARK: 设置
+// MARK: Settings
 
 @MainActor
 struct SettingsView: View {

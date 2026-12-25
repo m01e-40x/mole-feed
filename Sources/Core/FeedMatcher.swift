@@ -1,13 +1,13 @@
 import Foundation
 
-/// 按名称查找已订阅的源。侧栏筛选框、Go to… 和搜索页共用。
-/// 支持中文、英文、域名、文件夹名，以及拼音全拼和首字母。
+/// Find subscriptions by name for the sidebar filter, Go to…, and the search page.
+/// Match Chinese and English text, domains, folder names, full pinyin, and pinyin initials.
 struct FeedMatcher: Sendable {
     struct Entry: Sendable {
         var texts: [String]
         var pinyin: String
         var initials: String
-        /// 每个音节在全拼中的起始位置，用来避免从音节中间开始匹配。
+        /// Track syllable boundaries in full pinyin to avoid matching from the middle of a syllable.
         var starts: Set<Int>
     }
 
@@ -20,8 +20,8 @@ struct FeedMatcher: Sendable {
         let folded = fold(name)
         var pinyin = "", initials = "", starts: Set<Int> = []
         if folded.unicodeScalars.contains(where: SearchText.isCJK) {
-            // 整句转换，让系统按上下文处理多音字；相邻汉字的音节会以空格分隔。
-            // 汉字与字母相邻处补空格，否则“信X”会被当成一个音节。
+            // Convert the entire phrase so context determines pronunciation. Spaces separate adjacent Chinese syllables.
+            // Separate Chinese characters from Latin letters so the last syllable and the next letter stay distinct.
             var padded = "", previous: Bool?
             for u in folded.unicodeScalars {
                 let cjk = SearchText.isCJK(u)
@@ -43,7 +43,7 @@ struct FeedMatcher: Sendable {
 
     static func tokens(_ query: String) -> [String] { fold(query).split(whereSeparator: \.isWhitespace).map(String.init) }
 
-    /// 0 表示不匹配；数值越大越靠前。
+    /// Zero means no match. Higher scores rank first.
     static func score(_ e: Entry, _ tokens: [String]) -> Int {
         guard !tokens.isEmpty else { return 1 }
         var total = 0
@@ -80,7 +80,7 @@ struct FeedMatcher: Sendable {
     }
 }
 
-/// 某一时刻全部订阅的可查找索引；订阅变化时重建。
+/// A searchable snapshot of all subscriptions, rebuilt when subscriptions change.
 struct FeedIndex: Sendable {
     private var feeds: [(id: Int64, entry: FeedMatcher.Entry)] = []
     private var folders: [(id: Int64, entry: FeedMatcher.Entry)] = []
@@ -98,7 +98,7 @@ struct FeedIndex: Sendable {
     func matchingFeeds(_ query: String) -> [Int64] { ranked(feeds, query) }
     func matchingFolders(_ query: String) -> [Int64] { ranked(folders, query) }
 
-    /// 源和文件夹一起按匹配程度排列，供 Go to… 使用。
+    /// Rank feeds and folders together by relevance for Go to….
     func matches(_ query: String) -> [(scope: Scope, score: Int)] {
         let tokens = FeedMatcher.tokens(query)
         return folders.map { (Scope.folder($0.id), FeedMatcher.score($0.entry, tokens)) }.filter { $0.1 > 0 }

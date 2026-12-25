@@ -1,6 +1,6 @@
 import AppKit
 
-/// 列表上方的标题和工具按钮；搜索页时改为搜索框和筛选条件。
+/// Show the title and toolbar above the list. On the search page, show the search field and filters instead.
 @MainActor
 final class ListHeaderView: FlatView, NSSearchFieldDelegate {
     private let model: AppModel
@@ -110,7 +110,7 @@ final class ListHeaderView: FlatView, NSSearchFieldDelegate {
 
     override var mouseDownCanMoveWindow: Bool { true }
 
-    // MARK: 搜索
+    // MARK: Search
 
     private func updateSearch() {
         let subs = model.subs
@@ -127,7 +127,7 @@ final class ListHeaderView: FlatView, NSSearchFieldDelegate {
         if field.stringValue != model.search.text, field.currentEditor() == nil { field.stringValue = model.search.text }
         let n = model.rows.entries.count
         note.stringValue = model.search.text.trimmed.isEmpty || model.loading ? "" : model.searchTruncated ? "Showing the \(n) most recent results" : "\(n) result\(n == 1 ? "" : "s")"
-        // 名称匹配的源列在文章结果之前。
+        // List feeds with matching names before article results.
         sources.arrangedSubviews.forEach { $0.removeFromSuperview() }
         guard !model.search.text.trimmed.isEmpty else { return }
         for id in model.index.matchingFeeds(model.search.text).prefix(4) {
@@ -161,7 +161,7 @@ final class ListHeaderView: FlatView, NSSearchFieldDelegate {
     func control(_ c: NSControl, textView: NSTextView, doCommandBy s: Selector) -> Bool {
         switch s {
         case #selector(NSResponder.moveDown(_:)), #selector(NSResponder.insertNewline(_:)):
-            // 离开输入框，之后可以直接用 J/K 浏览结果。
+            // Leave the search field so J/K can navigate the results.
             window?.makeFirstResponder(nil)
             if model.selected == nil { model.step(1, open: false) }
             return true
@@ -173,7 +173,7 @@ final class ListHeaderView: FlatView, NSSearchFieldDelegate {
     }
 }
 
-/// 列表为空时的说明和下一步操作。
+/// Explain why the list is empty and offer a next step.
 @MainActor
 final class EmptyStateView: FlatView {
     private let icon = NSImageView()
@@ -255,7 +255,7 @@ final class EmptyStateView: FlatView {
         } else { set("tray", "No articles", "", next) }
     }
 
-    /// Return 键执行主按钮。
+    /// Return activates the primary button.
     func performPrimary() -> Bool { guard !isHidden, let onPrimary else { return false }; onPrimary(); return true }
 
     override func layout() {

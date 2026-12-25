@@ -1,6 +1,6 @@
 import Foundation
 
-/// 把订阅源的原始字节转为文字。很多源声明的编码与实际不符，因此以字节内容为准。
+/// Decode raw feed bytes. Favor the bytes themselves because many feeds declare the wrong encoding.
 enum TextDecoding {
     static func decode(_ data: Data, httpCharset: String?) -> String {
         if let s = fromBOM(data) { return s }
@@ -17,11 +17,11 @@ enum TextDecoding {
         for label in declared {
             if let e = encoding(label), e != .utf8, let s = String(data: data, encoding: e) { return s }
         }
-        // 声明的编码大体正确、只有零星坏字节（常见于按字节截断的摘要）：只替换坏字节。
+        // Replace isolated invalid bytes when the declared encoding is otherwise correct, as in summaries truncated mid-character.
         for label in declared {
             if let e = encoding(label), e != .utf8, let s = lossy(data, e) { return s }
         }
-        // 声明为 UTF-8 且只有零星坏字节：替换坏字节，而不是改用别的编码。
+        // For declared UTF-8 with isolated errors, replace the invalid bytes and keep the encoding.
         if declared.contains(where: { encoding($0) == .utf8 }) || declared.isEmpty {
             let s = String(decoding: data, as: UTF8.self)
             let bad = s.unicodeScalars.lazy.filter { $0 == "\u{FFFD}" }.count
@@ -34,10 +34,10 @@ enum TextDecoding {
         return String(decoding: data, as: UTF8.self)
     }
 
-    /// 逐段解码，把坏字节换成 U+FFFD。坏字节过多说明编码不对，返回 nil。
+    /// Decode in chunks, replacing invalid bytes with U+FFFD. Return nil if frequent errors suggest the wrong encoding.
     private static func lossy(_ data: Data, _ e: String.Encoding) -> String? {
         var out = "", bad = 0, wide = 0
-        // “<” 和换行不会出现在双字节字符中间，可以安全地作为分段点。
+        // Split safely at “<” and line breaks because neither can occur inside a double-byte character.
         for part in data.split(omittingEmptySubsequences: false, whereSeparator: { $0 == 0x3C }) {
             if !out.isEmpty || part.startIndex != data.startIndex { out += "<" }
             if let s = String(data: Data(part), encoding: e) { out += s; wide += part.lazy.filter { $0 >= 0x80 }.count / 2; continue }

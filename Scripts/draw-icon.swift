@@ -1,13 +1,13 @@
 import AppKit
 
-// 绘制 1024×1024 的应用图标：戴眼镜的鼹鼠从土丘里探出身，土层里埋着一条文章。
-// 用法：xcrun swift draw-icon.swift out.png
+// Draw a 1024×1024 app icon showing a mole in glasses peeking out of a mound above a buried article.
+// Usage: xcrun swift draw-icon.swift out.png
 let side = 1024
 let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: side, pixelsHigh: side, bitsPerSample: 8,
                            samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
                            colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
 let ctx = NSGraphicsContext(bitmapImageRep: rep)!.cgContext
-// 改为左上角原点，y 轴向下
+// Move the origin to the top left with y increasing downward.
 ctx.translateBy(x: 0, y: 1024)
 ctx.scaleBy(x: 1, y: -1)
 
@@ -19,7 +19,7 @@ func rgb(_ hex: Int, _ a: CGFloat = 1) -> CGColor {
 func gradient(_ colors: [CGColor]) -> CGGradient {
     CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors as CFArray, locations: nil)!
 }
-// 在路径内填充线性渐变
+// Fill the path with a linear gradient.
 func fill(_ path: CGPath, _ top: CGColor, _ bottom: CGColor, from a: CGPoint, to b: CGPoint) {
     ctx.saveGState()
     ctx.addPath(path); ctx.clip()
@@ -35,17 +35,17 @@ func bar(_ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat, _ r: CGFloat) -
     CGPath(roundedRect: CGRect(x: x, y: y, width: w, height: h), cornerWidth: r, cornerHeight: r, transform: nil)
 }
 
-// 裁成圆角底板；整体作为一层合成，边缘不会透出底下的颜色
+// Clip to a rounded rectangle and composite as one layer to prevent color bleed at the edges.
 ctx.addPath(bar(100, 100, 824, 824, 186)); ctx.clip()
 ctx.beginTransparencyLayer(auxiliaryInfo: nil)
 
-// 天空
+// Sky
 fill(CGPath(rect: CGRect(x: 90, y: 90, width: 844, height: 844), transform: nil),
      rgb(0x56CC78), rgb(0x27A747), from: p(512, 100), to: p(512, 680))
 
 let cream = rgb(0xFFF4E0)
 
-// 鼹鼠：圆背、长吻，朝右；下半截埋在土里
+// The mole faces right, with a rounded back, a long snout, and its lower body underground.
 let body = CGMutablePath()
 body.move(to: p(150, 800))
 body.addCurve(to: p(424, 208), control1: p(142, 470), control2: p(226, 212))
@@ -56,14 +56,14 @@ body.addCurve(to: p(596, 800), control1: p(660, 478), control2: p(580, 560))
 body.closeSubpath()
 fill(body, rgb(0x62557C), rgb(0x2B2240), from: p(420, 208), to: p(480, 660))
 
-// 鼻头：直接取吻端的轮廓，与吻部平滑衔接
+// Follow the contour of the snout so the nose blends into it.
 let tip = CGMutablePath()
 tip.move(to: p(812, 300))
 tip.addQuadCurve(to: p(816, 500), control: p(772, 396))
 tip.addLine(to: p(920, 500)); tip.addLine(to: p(920, 300)); tip.closeSubpath()
 fill(body.intersection(tip), rgb(0xFFB5AA), rgb(0xEF6C6C), from: p(824, 350), to: p(836, 456))
 
-// 眼镜：镜腿搭在小耳朵后面，镜片里是眼睛
+// Draw the arms of the glasses behind the ears and the eyes inside the lenses.
 let arm = CGMutablePath()
 arm.move(to: p(470, 366)); arm.addQuadCurve(to: p(304, 374), control: p(380, 346))
 ctx.addPath(arm); ctx.setStrokeColor(cream); ctx.setLineWidth(28); ctx.setLineCap(.round); ctx.strokePath()
@@ -73,7 +73,7 @@ fill(oval(548, 374, 78, 78), rgb(0xE9E2F6))
 fill(oval(568, 383, 45, 48), rgb(0x1B1328))
 fill(oval(586, 363, 15, 15), rgb(0xFFFFFF))
 
-// 土层：每层一条隆起的地平线，越往下越平、越深
+// Give each layer of soil a curved top edge. Deeper layers are flatter and darker.
 func soil(_ edge: CGFloat, _ crest: CGFloat, _ top: Int, _ bottom: Int) {
     let path = CGMutablePath()
     path.move(to: p(60, edge))
@@ -85,12 +85,12 @@ func soil(_ edge: CGFloat, _ crest: CGFloat, _ top: Int, _ bottom: Int) {
 soil(712, 628, 0x95593F, 0x7A4735)
 soil(890, 868, 0x5F3629, 0x4B2A21)
 
-// 埋在土层里的一条文章：左边缩略图，右边标题和摘要
+// Draw the buried article with a thumbnail on the left and a headline and summary on the right.
 fill(bar(220, 738, 132, 104, 26), rgb(0x3CC263))
 fill(bar(384, 744, 420, 44, 22), cream)
 fill(bar(384, 804, 280, 36, 18), rgb(0xE9BF96))
 
-// 前爪：宽厚的铲形掌，四根粗指并拢，指端有浅色爪甲
+// Draw a broad, spade-shaped front paw with four closely spaced toes and pale claws.
 func paw(_ x: CGFloat, _ y: CGFloat, _ angle: CGFloat) {
     var t = CGAffineTransform(translationX: x, y: y).rotated(by: angle)
     let palm = CGMutablePath()

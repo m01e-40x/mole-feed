@@ -1,6 +1,6 @@
 import AppKit
 
-/// Cmd+K 快速跳转：源、文件夹和页面。
+/// Use Cmd+K to jump to a feed, folder, or page.
 @MainActor
 final class GoToPanel: FlatView, NSTextFieldDelegate, NSTableViewDataSource, NSTableViewDelegate {
     private struct Entry { var title: String; var symbol: String; var scope: Scope?; var action: (() -> Void)? }
@@ -77,7 +77,7 @@ final class GoToPanel: FlatView, NSTextFieldDelegate, NSTableViewDataSource, NST
     private func update() {
         let q = field.stringValue.trimmed
         if q.isEmpty {
-            // 最近访问的在前；当前页面不必列出。
+            // Show recent destinations first and omit the current page.
             let recent = model.recentScopes.filter { model.exists($0) && $0 != model.currentScope }
             entries = (recent + [.today, .all, .readLater, .recentlyRead].filter { !recent.contains($0) && $0 != model.currentScope }).map(entry)
         } else {
@@ -87,13 +87,13 @@ final class GoToPanel: FlatView, NSTextFieldDelegate, NSTableViewDataSource, NST
                 Entry(title: "Follow Sources", symbol: "dot.radiowaves.up.forward", action: { [actions] in actions.follow(nil) }),
                 Entry(title: "Organize Sources", symbol: "slider.horizontal.3", action: { [actions] in actions.organize() }),
             ]
-            // 页面、文件夹和源按匹配程度一起排列；名称完全相同的在最前。
+            // Rank pages, folders, and feeds together by relevance, with exact name matches first.
             var ranked = pages.map { ($0, FeedMatcher.score(FeedMatcher.entry(name: $0.title, others: []), tokens)) }.filter { $0.1 >= 80 * tokens.count }
             ranked += model.index.matches(q).map { (entry($0.scope), $0.score) }
             let exact = FeedMatcher.fold(q)
             entries = ranked.enumerated().map { i, e in (e.0, FeedMatcher.fold(e.0.title) == exact ? 10_000 : e.1, i) }
                 .sorted { $0.1 != $1.1 ? $0.1 > $1.1 : $0.2 < $1.2 }.map(\.0)
-            // 没有结果时可以直接改为搜索文章。
+            // Offer article search when there are no matches.
             if entries.isEmpty {
                 entries = [Entry(title: "Search articles for “\(q)”", symbol: "magnifyingglass", action: { [model] in model.search.text = q; model.search.scope = .all; model.go(.search) })]
             }

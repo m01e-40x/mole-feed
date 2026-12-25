@@ -1,7 +1,7 @@
 import Foundation
 import libxml2
 
-/// 从正文 HTML 提取纯文本、摘要和候选图片。
+/// Extract plain text, a summary, and candidate images from article HTML.
 enum HTMLText {
     private static let skipped: Set<String> = ["script", "style", "noscript", "iframe", "svg", "head", "template", "button", "select", "textarea"]
     private static let blocks: Set<String> = ["p", "div", "br", "li", "ul", "ol", "tr", "td", "th", "table", "h1", "h2", "h3", "h4", "h5", "h6",
@@ -37,7 +37,7 @@ enum HTMLText {
         return out
     }
 
-    /// 懒加载的图片把真实地址放在 data-* 属性中，src 只是占位图。
+    /// Lazy-loaded images often store the real URL in a data-* attribute and a placeholder in src.
     static func imageSource(_ n: XNode) -> String? {
         for key in ["data-src", "data-original", "data-lazy-src", "data-actualsrc", "data-original-src"] {
             if let v = n.attr(key)?.trimmed.nonEmpty, !v.hasPrefix("data:") { return v }

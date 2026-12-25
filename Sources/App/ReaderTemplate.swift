@@ -1,12 +1,12 @@
 import AppKit
 
-/// 生成阅读页的完整 HTML。文章自带的样式和脚本都已在清洗时去掉。
+/// Generate the full reader HTML. Sanitization has already removed the article's styles and scripts.
 enum ReaderTemplate {
-    /// 应用注入的脚本：图片接近可见时才加载，页内链接平滑滚动。
-    /// 网页内容自身的脚本始终禁用，WebKit 此时也会停用自带的图片延迟加载，因此需要自行处理。
+    /// The app injects this script to load images near the viewport and scroll smoothly to internal links.
+    /// Disabling page scripts also disables WebKit's native lazy loading, so the app handles it here.
     static let script = """
     (() => {
-      let align = null; // 恢复位置后，上方图片载入会推动内容，需要重新对准
+      let align = null; // Realign the restored position when images loading above it shift the content.
       const blocks = () => [...document.querySelectorAll('header, main > *, main > div > *')];
       ['wheel', 'mousedown', 'keydown'].forEach(n => addEventListener(n, () => { align = null; }, { passive: true }));
       const load = i => { if (i.dataset.rr) { i.src = 'rrimg://i/' + document.body.dataset.token + '/' + i.dataset.rr; delete i.dataset.rr; } };
@@ -18,7 +18,7 @@ enum ReaderTemplate {
         ob.observe(i);
       });
       window.mf = {
-        // 位置以“第几段、段内比例”表示，字号改变后仍对应同一处文字。
+        // Track the paragraph and fractional offset within it to keep the same text in view after font size changes.
         where: () => { const i = blocks().findIndex(e => e.getBoundingClientRect().bottom > 0); if (i < 0) return [0, 0]; const r = blocks()[i].getBoundingClientRect(); return [i, r.top / Math.max(1, r.height)]; },
         restore: (i, f) => { const e = blocks()[i]; if (!e) return; align = () => { const r = e.getBoundingClientRect(); document.scrollingElement.scrollTop += r.top - f * r.height; }; align(); setTimeout(() => { align = null; }, 5000); },
         page: d => { align = null; const e = document.scrollingElement, end = e.scrollTop + innerHeight >= e.scrollHeight - 4; if (d > 0 && end) return true; e.scrollBy({ top: d * (innerHeight - 70), behavior: 'smooth' }); return false; },
@@ -44,7 +44,7 @@ enum ReaderTemplate {
         <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src rrimg: data:; style-src 'nonce-\(nonce)'">
         <meta name="referrer" content="no-referrer"><meta name="color-scheme" content="light dark">
         <style nonce="\(nonce)">
-        /* 系统衬线体会给中文配宋体；这里指定中文始终用苹方。 */
+        /* Use PingFang for Chinese text even when the system serif font would select Songti. */
         @font-face{font-family:CJK;src:local('PingFangSC-Regular');unicode-range:U+2E80-9FFF,U+F900-FAFF,U+FE30-FE4F,U+FF00-FFEF,U+20000-323AF}
         @font-face{font-family:CJK;font-weight:600 900;src:local('PingFangSC-Semibold');unicode-range:U+2E80-9FFF,U+F900-FAFF,U+FE30-FE4F,U+FF00-FFEF,U+20000-323AF}
         :root{--bg:#fff;--fg:#333;--dim:#757575;--line:#e6e6e6;--soft:#f5f6f7;--accent:#1f9d40}

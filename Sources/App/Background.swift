@@ -2,7 +2,7 @@ import AppKit
 import DiskArbitration
 import Network
 
-/// 定时刷新，以及唤醒和恢复联网后的补抓。窗口关闭后照常运行。
+/// Refresh on schedule and catch up after wake or reconnection, even with the window closed.
 @MainActor
 final class BackgroundRefresh {
     private let model: AppModel
@@ -37,21 +37,21 @@ final class BackgroundRefresh {
         guard Settings.refreshMinutes > 0 else { return }
         let s = NSBackgroundActivityScheduler(identifier: "io.molefeed.app.refresh")
         s.repeats = true
-        // 每 5 分钟检查一次是否有源到期。如果按抓取间隔来检查，差一点没到期的源就要多等一整轮。
+        // Check every five minutes so feeds just short of their due time don't wait another full refresh interval.
         s.interval = 300
         s.tolerance = 60
         s.qualityOfService = .utility
         s.schedule { [weak self] done in
             Task { @MainActor [weak self] in
                 await self?.model.refreshDue()
-                // 无论成功与否都必须回报，否则系统不会安排下一次。
+                // Always report completion, even on failure, so the system schedules the next run.
                 done(.finished)
             }
         }
         scheduler = s
     }
 
-    /// 只抓取已到期的源，因此可以频繁调用。
+    /// Fetch only feeds due for refresh. Safe to call frequently.
     private func soon(_ delay: Double) {
         guard Settings.refreshMinutes > 0 else { return }
         Task {
@@ -63,7 +63,7 @@ final class BackgroundRefresh {
     }
 }
 
-/// 资料库所在磁盘的接入与推出。
+/// Handle mounting and ejecting the drive that holds the library.
 @MainActor
 final class VolumeMonitor {
     private let model: AppModel
@@ -75,7 +75,7 @@ final class VolumeMonitor {
         session = DASessionCreate(nil)
         let center = NSWorkspace.shared.notificationCenter
         center.addObserver(forName: NSWorkspace.didMountNotification, object: nil, queue: .main) { [weak self] _ in MainActor.assumeIsolated { self?.retry() } }
-        // 直接拔掉磁盘时不会先询问，只有这个通知。
+        // Unplugging a drive without ejecting it triggers only this notification.
         center.addObserver(forName: NSWorkspace.didUnmountNotification, object: nil, queue: .main) { [weak self] n in
             let url = n.userInfo?[NSWorkspace.volumeURLUserInfoKey] as? URL
             MainActor.assumeIsolated { self?.unmounted(url) }
@@ -83,7 +83,7 @@ final class VolumeMonitor {
         guard let session else { return }
         DASessionSetDispatchQueue(session, queue)
         let context = Unmanaged.passUnretained(self).toOpaque()
-        // 系统准备推出磁盘时先询问；关闭文件之后再放行，Finder 就不会提示“磁盘正在使用”。
+        // Close files before approving the system's eject request to avoid Finder's “disk in use” warning.
         DARegisterDiskUnmountApprovalCallback(session, nil, { disk, context in
             guard let context, let info = DADiskCopyDescription(disk) as? [CFString: Any], let url = info[kDADiskDescriptionVolumePathKey] as? URL else { return nil }
             let monitor = Unmanaged<VolumeMonitor>.fromOpaque(context).takeUnretainedValue()
@@ -103,7 +103,7 @@ final class VolumeMonitor {
     private func willUnmount(_ url: URL) async {
         guard isOurs(url) else { return }
         await model.libraryBecameUnavailable(unexpected: false)
-        // 其他程序可能阻止推出；磁盘仍在时重新打开。
+        // Another app may block ejection. Reopen the library if the drive is still mounted.
         Task { try? await Task.sleep(for: .seconds(12)); retry() }
     }
 

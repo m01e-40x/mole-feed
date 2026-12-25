@@ -1,6 +1,6 @@
 import Foundation
 
-/// 只读查询。
+/// Read-only queries.
 enum Queries {
     static let active = "feed_id IN (SELECT id FROM feed WHERE unfollowed_at IS NULL)"
 
@@ -9,7 +9,7 @@ enum Queries {
         case .all: (active, [])
         case .feed(let id): ("feed_id=?", [id])
         case .folder(let id): ("feed_id IN (SELECT x.feed_id FROM feed_folder x JOIN feed f ON f.id=x.feed_id WHERE x.folder_id=? AND f.unfollowed_at IS NULL)", [id])
-        // 近 24 小时发布的，加上刚刚才抓到的近期文章（部分公众号源会延迟提供）。
+        // Include articles published in the last 24 hours and recently fetched older items to account for delays in some WeChat feeds.
         case .today: ("(sort_date>=? OR (fetched_at>=? AND sort_date>=? AND is_initial=0)) AND \(active)",
                       [now - Tuning.day, now - Tuning.day, now - 7 * Tuning.day])
         case .readLater: ("saved_at IS NOT NULL", [])
@@ -42,7 +42,7 @@ struct SearchResult: Sendable {
     var truncated = false
 }
 
-/// 在后台线程执行查询的只读连接。
+/// A read-only connection that runs queries on a background thread.
 actor Reader {
     private let db: Connection
 
@@ -50,7 +50,7 @@ actor Reader {
 
     func close() { db.close() }
 
-    /// - Parameter keep: 本次浏览中刚读过的文章；“只看未读”时仍留在原位。
+    /// - Parameter keep: Keep articles read during this session in place even with the unread filter on.
     func snapshot(_ scope: Scope, _ view: ViewState, keep: Set<Int64> = [], now: Timestamp = Date().timestamp) throws -> Snapshot {
         let maxID = try db.int("SELECT coalesce(max(id),0) FROM article")
         let map: (Row) -> ListEntry = { ListEntry(id: $0.int(0), date: $0.int(1)) }
@@ -112,7 +112,7 @@ actor Reader {
 
     func rows(_ ids: [Int64]) throws -> [Int64: ArticleRow] { try Queries.rows(db, ids) }
 
-    /// 已取消关注、但仍有收藏文章的源名称。
+    /// Names of feeds that still have saved articles after the user unfollows them.
     func feedName(_ id: Int64) throws -> String? {
         try db.one("SELECT coalesce(custom_title,title) FROM feed WHERE id=?", id) { $0.text(0) }
     }
@@ -120,7 +120,7 @@ actor Reader {
     func search(_ q: SearchRequest, now: Timestamp = Date().timestamp) throws -> SearchResult {
         guard let parsed = SearchText.parse(q.text, titleOnly: q.titleOnly) else { return SearchResult() }
         let (condition, args) = Queries.filter(q.scope, now: now)
-        // 收藏文章所在的源可能已取消关注，仍应能搜到。
+        // Saved articles must remain searchable after the user unfollows their feed.
         let scope = q.scope == .all ? "(\(condition) OR saved_at IS NOT NULL)" : condition
         let limit = parsed.verify.isEmpty ? Tuning.searchLimit + 1 : 20_000
         var hits = try db.query("""
@@ -144,10 +144,10 @@ actor Reader {
         } ?? ""
     }
 
-    /// 磁盘未推出就被拔掉后，重新打开时先检查数据库。
+    /// Check the database on reopening after an unexpected drive disconnection.
     func isIntact() throws -> Bool { try db.query("PRAGMA quick_check(1)") { $0.text(0) } == ["ok"] }
 
-    /// 命中位置在正文深处时，返回包含命中词的片段。
+    /// Return a snippet around the match when it occurs deep in the article.
     func snippet(_ id: Int64, terms: [String]) throws -> String? {
         guard let row = try Queries.rows(db, [id])[id] else { return nil }
         if SearchText.snippet(row.summary, terms: terms) != nil { return nil }

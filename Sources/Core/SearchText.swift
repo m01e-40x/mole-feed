@@ -1,8 +1,8 @@
 import Foundation
 
-/// 全文索引与查询共用的文字处理。
-/// 系统的 unicode61 分词会把连续汉字当作一个词，因此写入前在每个中日韩字符两侧加空格，
-/// 查询时再转为短语。这样一两个字的中文词也能搜到。
+/// Text processing shared by full-text indexing and search.
+/// The unicode61 tokenizer groups consecutive Chinese characters into one token. Surround each CJK character with spaces before indexing.
+/// Search for the resulting tokens as a phrase so even one- or two-character Chinese terms match.
 enum SearchText {
     static func isCJK(_ u: Unicode.Scalar) -> Bool {
         switch u.value {
@@ -27,13 +27,13 @@ enum SearchText {
 
     struct Query: Sendable {
         var match: String
-        /// 用于高亮的词。
+        /// Terms to highlight.
         var terms: [String]
-        /// 分词会丢掉符号（C++ 会变成 c），这类词还要和原文比对。
+        /// Tokenization drops symbols (C++ becomes c), so verify these terms against the original text as well.
         var verify: [String]
     }
 
-    /// 没有可搜索的内容时返回 nil。
+    /// Return nil if there is no searchable text.
     static func parse(_ input: String, titleOnly: Bool = false) -> Query? {
         var parts: [String] = [], terms: [String] = [], verify: [String] = []
         for (raw, quoted) in split(input) {
@@ -74,7 +74,7 @@ enum SearchText {
         return out
     }
 
-    /// 从正文截取包含命中词的片段，让用户看出这篇文章为什么匹配。
+    /// Extract a snippet around the matching term to show why the article matched.
     static func snippet(_ text: String, terms: [String], length: Int = Tuning.summaryLength) -> String? {
         for t in terms {
             guard let r = text.range(of: t, options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive]) else { continue }

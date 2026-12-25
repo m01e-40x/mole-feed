@@ -1,7 +1,7 @@
 import AppKit
 import UniformTypeIdentifiers
 
-/// 带闭包的菜单项。
+/// A menu item that runs a closure.
 final class ActionItem: NSMenuItem {
     private let run: () -> Void
     init(_ title: String, key: String = "", on: Bool = false, enabled: Bool = true, _ run: @escaping () -> Void) {
@@ -14,7 +14,7 @@ final class ActionItem: NSMenuItem {
     @objc private func fire() { run() }
 }
 
-/// 需要弹窗、菜单或系统功能的操作。
+/// Actions that use dialogs, menus, or system services.
 @MainActor
 final class Actions {
     let model: AppModel
@@ -25,7 +25,7 @@ final class Actions {
     func toggleSidebar() { window?.toggleSidebar() }
     func goTo() { window?.showGoTo() }
 
-    // MARK: 浏览器
+    // MARK: Browser
 
     func openInBrowser(_ id: Int64, background: Bool) {
         guard let u = model.article(id)?.url.flatMap({ URL(string: $0) }) else { NSSound.beep(); return }
@@ -39,7 +39,7 @@ final class Actions {
         NSWorkspace.shared.open(u, configuration: c)
     }
 
-    // MARK: 菜单
+    // MARK: Menus
 
     private func menu(_ items: [NSMenuItem?]) -> NSMenu {
         let m = NSMenu()
@@ -166,7 +166,7 @@ final class Actions {
         ])
     }
 
-    // MARK: 对话框
+    // MARK: Dialogs
 
     private func prompt(_ title: String, _ info: String = "", value: String, button: String, width: CGFloat = 300, _ done: @escaping (String) -> Void) {
         guard let w = window?.window else { return }
@@ -219,7 +219,7 @@ final class Actions {
 
     func deleteFolder(_ id: Int64) {
         guard let f = model.subs.folder(id), let w = window?.window else { return }
-        // 同时属于其他文件夹的源不会被取消关注。
+        // Keep following feeds that also belong to other folders.
         let only = f.feedIDs.filter { model.subs.folders(of: $0).count == 1 }
         let a = NSAlert()
         a.messageText = "Delete “\(f.name)”?"
@@ -265,7 +265,7 @@ final class Actions {
     func importOPML(_ url: URL) {
         do {
             let o = try OPML.parse(Data(contentsOf: url))
-            // 等文件选择面板收起后再显示预览。
+            // Wait for the file picker to close before showing the preview.
             DispatchQueue.main.async { self.window?.present(ImportView(model: self.model, opml: o)) }
         } catch { alert("This file couldn't be imported.", error.localizedDescription) }
     }
@@ -281,7 +281,7 @@ final class Actions {
         }
     }
 
-    // MARK: 保存位置
+    // MARK: Storage location
 
     func chooseLocation() {
         let p = NSOpenPanel()
@@ -307,7 +307,7 @@ final class Actions {
                     if a.runModal() == .alertFirstButtonReturn { try await model.useLibrary(at: root) }
                     return
                 }
-                // 原位置不可用时没有可移动的数据：经用户选择后在新位置新建。
+                // If the original library is unavailable, let the user choose to create a new one here.
                 guard model.library != nil else {
                     let a = NSAlert()
                     a.messageText = "Create a new, empty library here?"

@@ -1,6 +1,6 @@
 import Foundation
 
-/// 资料库保存在哪里。所有路径都从这里取得。
+/// The library location determines all paths.
 struct LibraryLocation {
     private struct Record: Codable {
         var path: String
@@ -11,7 +11,7 @@ struct LibraryLocation {
 
     enum Status: Equatable {
         case available(URL)
-        /// 保存位置所在的磁盘没有连接，或文件夹已不在原处。绝不在别处自动新建。
+        /// The drive is disconnected or the folder has moved. Never create a replacement library elsewhere automatically.
         case missing(path: String, volume: String?)
     }
 
@@ -30,7 +30,7 @@ struct LibraryLocation {
         guard let data = defaults.data(forKey: Self.key), let r = try? JSONDecoder().decode(Record.self, from: data) else { return .available(defaultRoot) }
         let direct = URL(filePath: r.path, directoryHint: .isDirectory)
         if Library.exists(at: direct), r.volumeID == nil || Self.volumeID(direct) == r.volumeID { return .available(direct) }
-        // 磁盘或文件夹被改名：书签仍能找到。
+        // The bookmark can still locate a renamed drive or folder.
         var stale = false
         if let b = r.bookmark, let u = try? URL(resolvingBookmarkData: b, options: [.withoutUI, .withoutMounting], bookmarkDataIsStale: &stale), Library.exists(at: u) {
             save(u)
@@ -50,7 +50,7 @@ struct LibraryLocation {
 
     static func volumeRoot(_ url: URL) -> URL? { try? url.resourceValues(forKeys: [.volumeURLKey]).volume }
 
-    /// 用户选中的可能是上级目录，也可能就是资料库本身。
+    /// The user may select the library itself or its parent directory.
     static func root(for chosen: URL) -> URL {
         chosen.lastPathComponent == Library.folderName ? chosen : chosen.appending(path: Library.folderName, directoryHint: .isDirectory)
     }
@@ -71,9 +71,9 @@ enum LocationProblem: Error, LocalizedError, Equatable {
     }
 }
 
-/// 把资料库移动到新位置。任何一步失败都不影响原来的数据。
+/// Move the library while preserving the original data if any step fails.
 enum LibraryMigrator {
-    /// 检查目标能否使用，包括实际试建一个数据库。
+    /// Check the destination by actually creating a test database there.
     static func check(_ root: URL, current: URL?, needed: Int64) throws {
         let fm = FileManager.default
         if let current {
@@ -86,7 +86,7 @@ enum LibraryMigrator {
         let v = try parent.resourceValues(forKeys: [.volumeIsLocalKey, .volumeIsReadOnlyKey, .volumeAvailableCapacityForImportantUsageKey, .volumeAvailableCapacityKey])
         if v.volumeIsLocal == false { throw LocationProblem.network }
         if v.volumeIsReadOnly == true { throw LocationProblem.readOnly }
-        // 外置磁盘上前一个值可能为 0。
+        // The preceding value can be zero on external drives.
         let free = max(v.volumeAvailableCapacityForImportantUsage ?? 0, Int64(v.volumeAvailableCapacity ?? 0))
         let want = needed + needed / 10 + 50_000_000
         if free < want { throw LocationProblem.noSpace(needed: want, free: free) }
@@ -103,8 +103,8 @@ enum LibraryMigrator {
         } catch { throw LocationProblem.unusable(error.localizedDescription) }
     }
 
-    /// 复制到目标并核对。成功后由调用方切换位置；这里从不删除原数据，也从不覆盖目标已有的资料库。
-    /// - Parameter failAfterCopy: 仅供测试模拟中途失败。
+    /// Copy and verify the library. The caller switches locations on success. Preserve the original and never overwrite an existing library.
+    /// - Parameter failAfterCopy: Simulate a failure partway through a move in tests only.
     static func copy(_ library: Library, to root: URL, failAfterCopy: Bool = false) async throws {
         let fm = FileManager.default
         guard !Library.exists(at: root) else { throw CocoaError(.fileWriteFileExists) }
@@ -125,10 +125,10 @@ enum LibraryMigrator {
                 guard try copy.int("SELECT count(*) FROM \(table)") == original else { throw LocationProblem.unusable("The copy is incomplete.") }
             }
         }
-        // 缓存可以重新下载，复制失败不算失败。
+        // Cache files can be downloaded again, so a failed cache copy is harmless.
         try? fm.copyItem(at: Library.cache(library.root), to: Library.cache(staging))
         if fm.fileExists(atPath: root.path) {
-            // 目标文件夹存在但没有数据库：只接受空文件夹，不动用户的文件。
+            // If the destination exists without a database, accept only an empty directory to protect user files.
             let contents = try fm.contentsOfDirectory(atPath: root.path).filter { $0 != ".DS_Store" }
             guard contents.isEmpty else { throw CocoaError(.fileWriteFileExists) }
             try fm.removeItem(at: root)

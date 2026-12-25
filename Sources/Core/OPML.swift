@@ -28,10 +28,10 @@ enum OPML {
             let name = (n.attr("title")?.trimmed.nonEmpty ?? n.attr("text")?.trimmed.nonEmpty) ?? ""
             if let raw = n.attr("xmlUrl")?.trimmed {
                 guard let url = FeedURL.clean(raw) else { out.invalid.append(name.nonEmpty ?? raw); return }
-                // 多层文件夹合并为一层：“父 / 子”。
+                // Flatten nested folders into a single name such as “Parent / Child”.
                 let folder = path.joined(separator: " / ").nonEmpty
                 if let i = index[FeedURL.key(url)] {
-                    // 同一个源出现在多个文件夹：保留一个订阅和全部归属。
+                    // Keep one subscription with all folder memberships when a feed appears in multiple folders.
                     if let folder, !out.feeds[i].folders.contains(folder) { out.feeds[i].folders.append(folder) }
                 } else {
                     index[FeedURL.key(url)] = out.feeds.count
@@ -67,7 +67,7 @@ enum OPML {
 }
 
 enum FeedURL {
-    /// 整理用户输入或文件中的地址；不是 http(s) 时返回 nil。
+    /// Normalize URLs from user input or files. Return nil for schemes other than HTTP and HTTPS.
     static func clean(_ input: String) -> String? {
         var s = input.trimmed
         for p in ["feed://", "feed:"] where s.lowercased().hasPrefix(p) {
@@ -80,7 +80,7 @@ enum FeedURL {
         return u.absoluteString
     }
 
-    /// 只用于判断两个地址是否相同。
+    /// Use only for URL equality checks.
     static func key(_ url: String) -> String {
         guard var c = URLComponents(string: url) else { return url }
         c.scheme = nil

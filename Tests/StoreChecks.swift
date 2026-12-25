@@ -29,7 +29,7 @@ func storeChecks() async {
         equal(try await l.reader.unreadCounts()[f], 3, "only the last 7 days are unread")
         equal(try await ingest(l, f, first, at: now).inserted, 0, "same items again")
         equal(try await l.store.inspect("SELECT count(*) FROM article WHERE sort_date>\(now)"), 0, "future dates are not kept at the top")
-        // 编辑后保持已读，不改变排序。
+        // Edits preserve read status and sort order.
         let one = try await l.store.inspect("SELECT id FROM article WHERE identity_key='g:1'")
         try await l.store.setRead([one], true, history: true)
         let edited = item("new title", guid: "1", link: "https://f.example/1", html: "<p>完全不同的内容</p>", at: now)
@@ -38,10 +38,10 @@ func storeChecks() async {
         equal(try await l.searcher.search(SearchRequest(text: "不同")).entries.map(\.id), [one], "index follows the edit")
         equal(try await ingest(l, f, [item("new title", guid: "changed", link: "http://f.example/1?utm_source=rss")], at: now).inserted, 0, "changed guid, same link and title")
         equal(try await ingest(l, f, [item("new title 2", guid: "changed", link: "https://f.example/1")], at: now).inserted, 0, "alias is remembered")
-        // 每天标题、链接相同但 guid 和日期不同的内容是不同的文章。
+        // Daily posts with identical titles and links but different GUIDs and dates are separate articles.
         equal(try await ingest(l, f, [item("Daily", guid: "d1", link: "https://f.example/daily", html: "one", at: now - day)], at: now).inserted, 1, "daily report")
         equal(try await ingest(l, f, [item("Daily", guid: "d2", link: "https://f.example/daily", html: "two", at: now)], at: now).inserted, 1, "next day's report is a new article")
-        // 没有 guid 时，链接是否唯一会随当次内容变化。
+        // For items without GUIDs, link uniqueness can vary across fetches.
         let x = item("X", link: "https://f.example/shared", at: now), y = item("Y", link: "https://f.example/shared", at: now)
         equal(try await ingest(l, f, [x], at: now).inserted, 1, "link seen once")
         equal(try await ingest(l, f, [y, x], at: now).inserted, 1, "link shared later: only the other article is new")
@@ -117,7 +117,7 @@ func storeChecks() async {
         equal(try await l.reader.unreadCounts()[f] ?? 0, 0, "old articles are read after restoring")
         try await consistent(l, "cleanup")
 
-        // 已清理的文章再次出现时不会变回未读。
+        // Purged articles stay read if they reappear.
         _ = try await ingest(l, g, [item("ancient", guid: "z", at: now - 200 * day)], at: now - 100 * day)
         _ = try await ingest(l, g, [item("other", guid: "y", at: now)], at: now)
         try await l.store.execute("DELETE FROM meta WHERE key='maintained_at'")
@@ -186,7 +186,7 @@ func storeChecks() async {
         do { try await LibraryMigrator.copy(moved, to: root); check(false, "overwrite") } catch { check(true, "never overwrites another library") }
         await moved.close()
 
-        // 用绝对路径指定偏好文件，避免写进用户的偏好设置目录。
+        // Use an absolute path for the preferences file to avoid writing to the user's preferences directory.
         let defaults = UserDefaults(suiteName: try temporary().appending(path: "preferences").path)!
         let loc = LibraryLocation(defaults: defaults, support: other, bundleID: "x")
         equal(loc.resolve(), .available(loc.defaultRoot), "default location")

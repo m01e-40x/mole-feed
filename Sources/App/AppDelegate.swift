@@ -9,7 +9,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private var settings: NSWindow?
     private var background: BackgroundRefresh?
     private var volumes: VolumeMonitor?
-    /// 资料库打开之前收到的文件和网址。
+    /// Files and URLs received before the library opens.
     private var pending: URL?
 
     func applicationDidFinishLaunching(_ n: Notification) {
@@ -43,7 +43,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     func applicationSupportsSecureRestorableState(_ a: NSApplication) -> Bool { true }
     func applicationShouldHandleReopen(_ a: NSApplication, hasVisibleWindows v: Bool) -> Bool { main.reopen(); return false }
 
-    /// 退出前完成写入并关闭数据库。
+    /// Finish pending writes and close the database before quitting.
     func applicationShouldTerminate(_ a: NSApplication) -> NSApplication.TerminateReply {
         Task {
             await model.closeLibrary()
@@ -53,7 +53,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     func application(_ a: NSApplication, open urls: [URL]) {
-        // 一次只显示一个弹窗。
+        // Show one dialog at a time.
         pending = urls.first
         openPending()
     }
@@ -61,7 +61,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private func openPending() {
         guard let u = pending, main != nil, model.phase == .ready else { return }
         pending = nil
-        // 首次启动时等主窗口显示出来再弹出。
+        // On first launch, wait until the main window appears.
         DispatchQueue.main.async { [self] in
             main.reopen()
             if u.isFileURL { actions.importOPML(u) } else { actions.follow(u.absoluteString) }
@@ -75,7 +75,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         return m
     }
 
-    /// 设置环境变量 MOLEFEED_TIMING 后输出耗时，供 measure.sh 使用。
+    /// Set MOLEFEED_TIMING to print timing data for measure.sh.
     private func log(_ s: String) {
         guard ProcessInfo.processInfo.environment["MOLEFEED_TIMING"] != nil else { return }
         var info = kinfo_proc(), size = MemoryLayout<kinfo_proc>.stride, mib = [CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid()]
@@ -84,7 +84,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         FileHandle.standardError.write(Data("\(s): \(Int((Date().timeIntervalSince1970 - start) * 1000)) ms\n".utf8))
     }
 
-    // MARK: 菜单命令
+    // MARK: Menu commands
 
     @objc func showSettings() {
         if settings == nil {

@@ -1,6 +1,6 @@
 import AppKit
 
-/// 文章列表：标题栏、分组列表、空状态、新文章提示。
+/// Manages the header, grouped article list, empty state, and new article notice.
 @MainActor
 final class ArticleListViewController: NSViewController, NSTableViewDataSource, NSTableViewDelegate {
     private let model: AppModel
@@ -88,18 +88,18 @@ final class ArticleListViewController: NSViewController, NSTableViewDataSource, 
         pill.frame = NSRect(x: (b.width - s.width - 28) / 2, y: headerHeight + 8, width: s.width + 28, height: 30)
     }
 
-    /// 内容列在可用宽度内居中。
+    /// Center the content column in the available space.
     static func column(in width: CGFloat, layout: ListLayout) -> NSRect {
         let w = min(width - 32, layout == .titleOnly ? 900 : Theme.columnWidth)
         return NSRect(x: max(16, (width - w) / 2), y: 0, width: max(120, w), height: 0)
     }
 
-    // MARK: 数据
+    // MARK: Data
 
     private func reload(reset: Bool) {
         let y = scroll.contentView.bounds.minY
         hoverBar.removeFromSuperview()
-        // 先回到顶部再换内容：列表变短时，表格会按原来的滚动位置再调整一次，留下大片空白。
+        // Scroll to the top before replacing the list. Reapplying the old offset to a shorter list can leave a large gap.
         if reset { scroll.contentView.scroll(to: .zero) }
         table.reloadData()
         table.layoutSubtreeIfNeeded()
@@ -112,7 +112,7 @@ final class ArticleListViewController: NSViewController, NSTableViewDataSource, 
         header.update()
         showEmpty()
         layout()
-        // 指针下可能换成了另一篇文章，重新放置悬停按钮。
+        // Reposition hover buttons in case a different article is now under the pointer.
         table.updateHover(force: true)
     }
 
@@ -163,7 +163,7 @@ final class ArticleListViewController: NSViewController, NSTableViewDataSource, 
         c.isSelected = r.id == (model.openID ?? model.selected)
         if thumb == nil, !r.thumbs.isEmpty, model.currentView.layout == .magazine {
             Task { [weak self, weak c] in
-                // 快速滚过的行不下载图片。
+                // Skip image downloads for rows that scroll by quickly.
                 try? await Task.sleep(for: .milliseconds(80))
                 guard let self, c?.row?.id == r.id, c?.window != nil, let image = await model.thumbnail(r), c?.row?.id == r.id else { return }
                 c?.setThumb(image)
@@ -203,7 +203,7 @@ final class ArticleListViewController: NSViewController, NSTableViewDataSource, 
         guard scrollTo, let id, let i = model.rows.index(of: id) else { return }
         let row = model.rows.row(ofEntry: i), r = table.rect(ofRow: row), clip = scroll.contentView.bounds
         if r.minY < clip.minY || r.maxY > clip.maxY {
-            // 分组标题一并显示；向下时多留出一行。
+            // Include the group heading and leave an extra row visible when moving down.
             let top = i > 0 ? r.minY - 8 : 0
             let y = r.minY < clip.minY ? top : min(r.maxY - clip.height + Theme.magazineRow, table.frame.height - clip.height + 40)
             scroll.contentView.scroll(to: NSPoint(x: 0, y: max(0, y)))
@@ -212,7 +212,7 @@ final class ArticleListViewController: NSViewController, NSTableViewDataSource, 
         }
     }
 
-    // MARK: 鼠标
+    // MARK: Mouse handling
 
     private func articleID(_ row: Int) -> Int64? {
         guard row >= 0, row < model.rows.count, case .article(let i) = model.rows.kind(row) else { return nil }
@@ -255,7 +255,7 @@ final class LayoutView: FlatView {
     override func layout() { super.layout(); onLayout?() }
 }
 
-/// 表格占满整个区域（空白处也能滚动），内容在其中居中。
+/// The table fills the available space so blank areas scroll too. Center the content within it.
 final class HolderView: NSView {
     let content: NSView
     var layoutKind = ListLayout.magazine { didSet { if oldValue != layoutKind { needsLayout = true } } }
@@ -270,7 +270,7 @@ final class HolderView: NSView {
 }
 
 extension NSTableView {
-    /// 指针所在的行；被阅读面板等视图盖住时为 -1。
+    /// The row under the pointer, or -1 if the reader or another view covers it.
     var hoveredRow: Int {
         guard let w = window, w.isKeyWindow else { return -1 }
         let location = w.mouseLocationOutsideOfEventStream, p = convert(location, from: nil)
@@ -305,7 +305,7 @@ final class ArticleTable: NSTableView {
     }
 }
 
-/// 行右上角的悬停按钮。
+/// Hover buttons in the upper-right corner of a row.
 final class HoverBar: FlatView {
     weak var model: AppModel?
     private var id: Int64 = 0
@@ -333,7 +333,7 @@ final class HoverBar: FlatView {
     }
 }
 
-/// “N new articles” 提示。
+/// The “N new articles” notice.
 final class PillButton: NSButton {
     var onPress: (() -> Void)?
     init() {

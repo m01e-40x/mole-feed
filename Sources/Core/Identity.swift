@@ -1,12 +1,12 @@
 import CryptoKit
 import Foundation
 
-/// 判断两次抓取到的是不是同一篇文章。很多源没有 guid，因此链接兜底是常见情况。
+/// Match articles across fetches. Many feeds omit GUIDs, so links are a common fallback.
 enum Identity {
     struct Key {
         var identity: String
         var link: String?
-        /// 没有 guid 时的另一种标识：同一链接在两次抓取中可能一次唯一、一次不唯一。
+        /// An alternate identifier for missing GUIDs. A link may be unique in one fetch and shared in the next.
         var alternate: String?
     }
 
@@ -21,7 +21,7 @@ enum Identity {
         }
         let home = siteURL.flatMap(normalize)
         return zip(items, normalized).map { item, link in
-            // 多篇文章共用一个链接，或链接就是首页时，链接不能区分文章。
+            // Shared links and home page URLs cannot distinguish articles.
             let usable = link.flatMap { linkCount[$0]! == 1 && $0 != home ? $0 : nil }
             if let g = item.guid {
                 let shared = guidLinks[g]!.count > 1
@@ -33,7 +33,7 @@ enum Identity {
         }
     }
 
-    /// 仅用于比较。除跟踪参数外，其余查询参数全部保留。
+    /// For comparison only. Preserve all query parameters except tracking parameters.
     static func normalize(_ url: String) -> String? {
         guard var c = URLComponents(string: url), let host = c.host?.lowercased() else { return nil }
         c.scheme = nil

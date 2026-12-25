@@ -1,7 +1,7 @@
 import AppKit
 import WebKit
 
-/// 从右侧滑出的阅读面板。全应用只使用一个网页视图。
+/// The reader slides in from the right. The app shares a single web view.
 @MainActor
 final class ReaderViewController: NSViewController, WKNavigationDelegate, WKUIDelegate {
     private let model: AppModel
@@ -16,10 +16,10 @@ final class ReaderViewController: NSViewController, WKNavigationDelegate, WKUIDe
     private var isOpen = false
     private var renderTask: Task<Void, Never>?
     private var prepared: (id: Int64, output: HTMLSanitizer.Output)?
-    /// 重新载入同一篇文章后要恢复的位置：第几段、段内比例。
+    /// Paragraph index and fractional offset to restore when reloading the same article.
     private var savedScroll: (id: Int64, block: Int, part: Double)?
     private var navigation: WKNavigation?
-    /// 当前文章已显示；在此之前空格键不会继续换篇。
+    /// Wait until the current article is visible before letting Space advance again.
     private var loaded = false
 
     private let close = IconButton("xmark", "Close (Esc)")
@@ -88,9 +88,9 @@ final class ReaderViewController: NSViewController, WKNavigationDelegate, WKUIDe
         web?.frame = NSRect(x: 0, y: h, width: w, height: max(0, panel.bounds.height - h))
     }
 
-    // MARK: 网页视图
+    // MARK: Web view
 
-    /// 启动后提前创建，第一次打开文章时不必等待。
+    /// Create the web view at startup to avoid a delay when opening the first article.
     func warmUp() { if web == nil { makeWeb() } }
 
     private func makeWeb() {
@@ -113,7 +113,7 @@ final class ReaderViewController: NSViewController, WKNavigationDelegate, WKUIDe
         w.loadHTMLString("<meta name=\"color-scheme\" content=\"light dark\">", baseURL: nil)
     }
 
-    /// 关闭窗口时释放；记住正文位置，重新打开后恢复。
+    /// Release the view when the window closes and save the reading position for reopening.
     func releaseWeb() async {
         await rememberPosition()
         renderTask?.cancel()
@@ -127,7 +127,7 @@ final class ReaderViewController: NSViewController, WKNavigationDelegate, WKUIDe
 
     func restore() { if isOpen, web == nil { sync() } }
 
-    // MARK: 显示
+    // MARK: Display
 
     private func sync() {
         guard let id = model.openID, let a = model.article(id) else { slide(open: false); return }
@@ -141,7 +141,7 @@ final class ReaderViewController: NSViewController, WKNavigationDelegate, WKUIDe
         slide(open: true)
     }
 
-    /// 字号或字体改变后重新生成页面，并回到原来读到的位置。
+    /// Rebuild the page after a font or size change and restore the reading position.
     func rerender() {
         guard isOpen else { return }
         Task {
@@ -152,7 +152,7 @@ final class ReaderViewController: NSViewController, WKNavigationDelegate, WKUIDe
     }
 
     private func rememberPosition() async {
-        // 上一次恢复还没完成时，页面位置不可信。
+        // The page position is unreliable while a previous restore is still in progress.
         guard isOpen, let web, let id = shown, savedScroll?.id != id, let at = try? await web.evaluateJavaScript("mf.where()") as? [Double], at.count == 2 else { return }
         savedScroll = (id, Int(at[0]), at[1])
     }
@@ -173,7 +173,7 @@ final class ReaderViewController: NSViewController, WKNavigationDelegate, WKUIDe
             let token = UUID().uuidString, nonce = UUID().uuidString
             images.current = .init(token: token, urls: output.images, referer: a.url, pipeline: model.library?.images)
             navigation = web.loadHTMLString(ReaderTemplate.html(a, output, source: model.feedName(a.feedID), token: token, nonce: nonce), baseURL: nil)
-            // 提前清洗下一篇，但不下载它的图片。
+            // Sanitize the next article ahead of time without downloading its images.
             if let id = model.following, prepared?.id != id, let n = model.article(id) {
                 let c = await model.content(id)
                 let o = await Self.clean(c, n)
@@ -214,9 +214,9 @@ final class ReaderViewController: NSViewController, WKNavigationDelegate, WKUIDe
         if !open { view.window?.makeFirstResponder(nil) }
     }
 
-    // MARK: 滚动
+    // MARK: Scrolling
 
-    /// 已到末尾时返回 true。
+    /// Return true at the end of the article.
     func page(_ d: Int) async -> Bool {
         guard loaded else { return false }
         return (try? await web?.evaluateJavaScript("mf.page(\(d))") as? Bool) ?? false
@@ -224,9 +224,9 @@ final class ReaderViewController: NSViewController, WKNavigationDelegate, WKUIDe
     func line(_ d: Int) { web?.evaluateJavaScript("mf.line(\(d))") }
     func zoom(_ d: Int) { Settings.fontSize = d == 0 ? 16 : Settings.fontSize + d; if isOpen { rerender() } }
 
-    // MARK: 导航
+    // MARK: Navigation
 
-    // WebKit 总是在主线程调用这些方法。
+    // WebKit always calls these methods on the main thread.
     nonisolated func webView(_ w: WKWebView, decidePolicyFor action: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
         decisionHandler(MainActor.assumeIsolated { policy(w, action) })
     }
@@ -236,7 +236,7 @@ final class ReaderViewController: NSViewController, WKNavigationDelegate, WKUIDe
         if action.navigationType == .other, url.scheme == "about" { return .allow }
         if action.navigationType == .linkActivated {
             if url.scheme == "about", let f = url.fragment(percentEncoded: false) {
-                // 页内链接。以参数形式传入，避免拼接脚本。
+                // Pass the in-page link as an argument to avoid building script strings.
                 w.callAsyncJavaScript("mf.jump(id)", arguments: ["id": f], in: nil, in: .page)
             } else { actions.open(url, background: action.modifierFlags.contains(.command) || action.buttonNumber == 2) }
         }
@@ -291,7 +291,7 @@ private final class ShadeView: NSView {
     override func scrollWheel(with event: NSEvent) {}
 }
 
-/// 用自己的菜单项替换 WebKit 自带的链接和图片菜单：后者会得到内部地址。
+/// Use custom menu items for links and images because WebKit's defaults expose internal URLs.
 final class ReaderWebView: WKWebView {
     var menuBuilder: ((String, String) -> [NSMenuItem])?
 
@@ -299,7 +299,7 @@ final class ReaderWebView: WKWebView {
         let keep: Set<String> = ["WKMenuItemIdentifierCopy", "WKMenuItemIdentifierLookUp", "WKMenuItemIdentifierTranslate", "WKMenuItemIdentifierShareMenu", "WKMenuItemIdentifierSpeechMenu"]
         for i in menu.items where !keep.contains(i.identifier?.rawValue ?? "") { menu.removeItem(i) }
         let p = convert(event.locationInWindow, from: nil), y = isFlipped ? p.y : bounds.height - p.y
-        // 菜单已经打开，命中结果稍后插入到最前面。
+        // The menu is already open. Prepend the hit-test results when they arrive.
         evaluateJavaScript("mf.hit(\(p.x), \(y))") { [weak self, weak menu] r, _ in
             guard let d = r as? [String: String], let items = self?.menuBuilder?(d["link"] ?? "", d["image"] ?? ""), let menu else { return }
             for (i, item) in items.enumerated() { menu.insertItem(item, at: i) }
@@ -307,7 +307,7 @@ final class ReaderWebView: WKWebView {
     }
 }
 
-/// 把页面中的 rrimg 地址交给图片管线。只接受当前文章登记过的图片。
+/// Route rrimg URLs to the image pipeline. Accept only images registered for the current article.
 final class ReaderImageHandler: NSObject, WKURLSchemeHandler {
     struct Current { var token: String; var urls: [String]; var referer: String?; var pipeline: ImagePipeline? }
     @MainActor var current: Current?
@@ -315,7 +315,7 @@ final class ReaderImageHandler: NSObject, WKURLSchemeHandler {
     @MainActor private var jobs: [ObjectIdentifier: Job] = [:]
     @MainActor private var waiting: [ObjectIdentifier] = []
 
-    /// 换篇时停止旧文章的全部图片，立即让出位置。
+    /// Cancel all image requests for the previous article to free up slots immediately.
     @MainActor func cancelAll() {
         waiting = []
         for j in jobs.values {
@@ -334,14 +334,14 @@ final class ReaderImageHandler: NSObject, WKURLSchemeHandler {
         startNext()
     }
 
-    /// 同时最多加载 4 张正文图片。
+    /// Load up to four article images at a time.
     @MainActor private func startNext() {
         while jobs.values.filter({ $0.running != nil }).count < 4, !waiting.isEmpty {
             let key = waiting.removeFirst()
             guard let j = jobs[key] else { continue }
             jobs[key]!.running = Task { @MainActor in
                 let r = await j.pipeline.body(j.url, referer: j.referer)
-                // 已停止的任务不能再收到任何内容，否则 WebKit 会抛出异常。
+                // Sending data to a stopped task causes WebKit to throw an exception.
                 guard jobs[key]?.request === j.request, !Task.isCancelled else { return }
                 jobs[key] = nil
                 if let r {

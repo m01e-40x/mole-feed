@@ -1,6 +1,6 @@
 import AppKit
 
-/// 侧栏：导航、源筛选框、文件夹与源。
+/// Sidebar navigation, feed filter, folders, and feeds.
 @MainActor
 final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTableViewDelegate, NSSearchFieldDelegate {
     enum Item: Hashable {
@@ -22,7 +22,7 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
     private let status = label("", .systemFont(ofSize: 11), Theme.tertiary)
     private let stop = IconButton("xmark", "Stop Refreshing", size: 9)
     private var items: [Item] = []
-    /// 筛选时用键盘选中的行。
+    /// The row selected with the keyboard while filtering.
     private var cursor: Int?
     private var lastQuery = ""
     private var headerRow: Int { items.firstIndex(of: .header) ?? 0 }
@@ -108,7 +108,7 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         placeFilter()
     }
 
-    /// 筛选框随列表滚动，到达顶部后固定不动。
+    /// The filter scrolls with the list until it reaches the top, then stays pinned.
     private func placeFilter() {
         let y = table.rect(ofRow: headerRow).minY - scroll.contentView.bounds.minY
         filterBar.frame = NSRect(x: 0, y: Self.topHeight + max(0, y), width: view.bounds.width - 10, height: Self.headerHeight)
@@ -124,7 +124,7 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         stop.isHidden = !p.running
     }
 
-    // MARK: 行
+    // MARK: Rows
 
     private func rebuild() {
         let subs = model.subs, chosen = cursor.flatMap { items.indices.contains($0) ? items[$0] : nil }
@@ -145,7 +145,7 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
             out += subs.looseFeedIDs.map { .feed($0, folder: nil, favorite: false) }
             cursor = nil
         } else {
-            // 筛选：保留文件夹结构，文件夹名称匹配时显示其中全部源。
+            // Preserve folders while filtering and show all feeds in folders whose names match.
             let hits = Set(model.index.matchingFeeds(query)), folderHits = Set(model.index.matchingFolders(query))
             for f in subs.folders {
                 let members = folderHits.contains(f.id) ? f.feedIDs : f.feedIDs.filter(hits.contains)
@@ -156,11 +156,11 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
             out += subs.looseFeedIDs.filter(hits.contains).map { .feed($0, folder: nil, favorite: false) }
             let first = out.firstIndex(of: .header)! + 1
             if out.count == first { out += [.noMatch, .searchInstead] }
-            // 默认选中最匹配的源，直接按 Return 即可打开。
+            // Select the best matching feed by default so Return opens it immediately.
             let best = model.index.matchingFeeds(query).first
             cursor = out.indices.dropFirst(first).first { if case .feed(let id, _, _) = out[$0] { id == best } else { false } }
                 ?? out.indices.dropFirst(first).first
-            // 抓取期间列表会重建；输入没有变化时保留用方向键选中的行。
+            // Fetching feeds rebuilds the list. Preserve the keyboard selection while the query stays the same.
             if query == lastQuery, let chosen, let i = out.firstIndex(of: chosen) { cursor = i }
         }
         lastQuery = query
@@ -252,7 +252,7 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         v.needsDisplay = true
     }
 
-    // MARK: 操作
+    // MARK: Actions
 
     @objc private func clicked() {
         let row = table.clickedRow
@@ -280,7 +280,7 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
 
     func controlTextDidChange(_ n: Notification) {
         rebuild()
-        // 让结果从筛选框正下方开始显示。
+        // Position the first result directly below the filter.
         if !query.isEmpty {
             table.layoutSubtreeIfNeeded()
             scroll.contentView.scroll(to: NSPoint(x: 0, y: min(table.rect(ofRow: headerRow).minY, max(0, table.frame.height - scroll.contentView.bounds.height))))
@@ -310,13 +310,13 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         guard items.indices.contains(next), next > headerRow else { return }
         cursor = next
         table.scrollRowToVisible(next)
-        // 避免选中行被固定的筛选框遮住。
+        // Keep the selected row visible below the pinned filter.
         let y = table.rect(ofRow: next).minY, visible = scroll.contentView.bounds.minY + Self.headerHeight
         if y < visible { scroll.contentView.scroll(to: NSPoint(x: 0, y: y - Self.headerHeight)) }
         refreshVisible()
     }
 
-    // MARK: 菜单
+    // MARK: Menus
 
     private func popMenu(from v: NSView, row: Int) {
         menu(row: row)?.popUp(positioning: nil, at: NSPoint(x: 0, y: v.bounds.height + 4), in: v)
@@ -332,7 +332,7 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         }
     }
 
-    // MARK: 拖动
+    // MARK: Drag and drop
 
     func tableView(_ t: NSTableView, pasteboardWriterForRow row: Int) -> NSPasteboardWriting? {
         guard query.isEmpty else { return nil }
@@ -360,12 +360,12 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
             t.setDropRow(row, dropOperation: .above)
         }
         if d.kind == "feed", let folder = collapsedFolder(above: row, info, t) {
-            // 紧挨着收起的文件夹：视为放进该文件夹，避免误移出。
+            // Treat drops next to a collapsed folder as drops into it to avoid accidentally moving feeds out.
             if folder < 0 { return [] }
             t.setDropRow(folder, dropOperation: .on)
         }
         if d.kind == "folder" {
-            // 文件夹只能放在其他文件夹之前或末尾。
+            // Folders can go only before another folder or at the end.
             var r = row
             while items.indices.contains(r) { if case .folder = items[r] { break }; if case .feed(_, nil, _) = items[r] { break }; r += 1 }
             t.setDropRow(r, dropOperation: .above)
@@ -373,7 +373,7 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         return copy ? .copy : .move
     }
 
-    /// 落点上一行是收起的文件夹时返回它的行号；落点在第一个文件夹之前时返回 -1（不可放置）；其余为 nil。
+    /// Return the preceding row if it is a collapsed folder, -1 before the first folder (invalid drop), or nil otherwise.
     private func collapsedFolder(above row: Int, _ info: NSDraggingInfo, _ t: NSTableView) -> Int? {
         let next = items.indices.contains(row) ? items[row] : nil
         var beforeFolder = false
@@ -381,7 +381,7 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         if items[row - 1] == .all { return beforeFolder ? -1 : nil }
         guard case .folder(let id, _) = items[row - 1], model.subs.folder(id)?.isExpanded != true else { return nil }
         if beforeFolder { return row - 1 }
-        // 列表末尾的空白处仍可用来移出文件夹。
+        // Dropping in the blank area at the end still moves a feed out of its folder.
         let y = t.convert(info.draggingLocation, from: nil).y
         return next == nil && y < t.rect(ofRow: row - 1).maxY + 12 ? row - 1 : nil
     }
@@ -398,7 +398,7 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         let copy = NSEvent.modifierFlags.contains(.option)
         var to: Int64?, before: Int64?
         if op == .on, case .folder(let id, _)? = target { to = id } else {
-            // 落点属于上一行所在的文件夹。
+            // The drop belongs to the same folder as the preceding row.
             switch items[row - 1] {
             case .folder(let id, _): if model.subs.folder(id)?.isExpanded == true { to = id }
             case .feed(_, let folder, _): to = folder
@@ -409,7 +409,7 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
             }
         }
         if before == d.id {
-            // 放回原处不做改动；移到别的容器时以后一个源为参照。
+            // Ignore drops at the original position. Use the following feed as the anchor when changing containers.
             if d.from == to { return false }
             if items.indices.contains(row + 1), case .feed(let id, let folder, _) = items[row + 1], folder == to { before = id } else { before = nil }
         }
@@ -440,7 +440,7 @@ final class SidebarTable: NSTableView {
     override func mouseMoved(with event: NSEvent) { updateHover() }
     override func mouseExited(with event: NSEvent) { setHover(-1) }
 
-    /// - Parameter force: 单元格可能已被重新分配，不论行号是否变化都重新设置。
+    /// - Parameter force: Reconfigure a potentially reused cell even if its row number hasn't changed.
     func updateHover(force: Bool = false) {
         if force { hovered = -1 }
         setHover(hoveredRow)
@@ -454,7 +454,7 @@ final class SidebarTable: NSTableView {
     }
 }
 
-/// 侧栏的一行。文字和背景直接绘制，只有图标和按钮是子视图。
+/// Draw row text and backgrounds directly. Only icons and buttons use subviews.
 final class SidebarCell: NSView {
     private let icon = NSImageView()
     private let more = IconButton("ellipsis", "More", size: 12)
@@ -534,7 +534,7 @@ final class SidebarCell: NSView {
             return
         }
         if let letter {
-            // 没有图标时用首字色块。
+            // Use the initial on a colored tile when the icon is missing.
             let r = NSRect(x: 14 + indent, y: 7, width: 18, height: 18)
             NSColor(hue: CGFloat(title.unicodeScalars.reduce(7) { ($0 &* 31 &+ $1.value) % 360 }) / 360, saturation: 0.42, brightness: 0.72, alpha: 1).setFill()
             NSBezierPath(roundedRect: r, xRadius: 4, yRadius: 4).fill()

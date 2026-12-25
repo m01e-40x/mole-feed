@@ -1,5 +1,5 @@
 #!/bin/bash
-# 构建 build/MoleFeed.app。
+# Build build/MoleFeed.app.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source Scripts/common.sh
@@ -15,12 +15,12 @@ strip -x "$app/Contents/MacOS/MoleFeed"
 
 cp Resources/Info.plist "$app/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $(date +%s)" "$app/Contents/Info.plist"
-# 只要出现这几个键之一，系统就会忽略 NSAllowsArbitraryLoads，明文 HTTP 的源将无法抓取。
+# Any of these keys makes macOS ignore NSAllowsArbitraryLoads, blocking feeds over plain HTTP.
 for key in NSAllowsArbitraryLoadsForMedia NSAllowsArbitraryLoadsInWebContent NSAllowsLocalNetworking; do
     ! /usr/libexec/PlistBuddy -c "Print :NSAppTransportSecurity:$key" "$app/Contents/Info.plist" >/dev/null 2>&1 || { echo "Info.plist 不应包含 $key" >&2; exit 1; }
 done
 
-# 图标只在绘制脚本改变后重新生成。
+# Regenerate the icon only when the drawing script changes.
 if [ ! -f build/AppIcon.icns ] || [ Scripts/draw-icon.swift -nt build/AppIcon.icns ]; then
     iconset="$stage/AppIcon.iconset"
     mkdir "$iconset"

@@ -3,7 +3,7 @@ import libxml2
 
 typealias XNode = UnsafeMutablePointer<xmlNode>
 
-/// 对 libxml2 节点的只读访问。
+/// Read-only access to libxml2 nodes.
 extension UnsafeMutablePointer where Pointee == xmlNode {
     var isElement: Bool { pointee.type == XML_ELEMENT_NODE }
     var name: String { pointee.name.map { String(cString: $0) } ?? "" }
@@ -23,7 +23,7 @@ extension UnsafeMutablePointer where Pointee == xmlNode {
         return String(cString: p)
     }
 
-    /// 属性名不区分大小写，忽略命名空间。
+    /// Match attribute names case-insensitively and ignore namespaces.
     func attr(_ key: String) -> String? {
         var a = pointee.properties
         while let p = a {
@@ -45,7 +45,7 @@ extension UnsafeMutablePointer where Pointee == xmlNode {
     }
 }
 
-/// 解析 XML 文字。先严格解析；失败后修复常见错误，再用恢复模式解析。
+/// Try strict XML parsing first. On failure, repair common errors and retry in recovery mode.
 final class XMLDocument {
     private let doc: xmlDocPtr
     let root: XNode
@@ -76,7 +76,7 @@ final class XMLDocument {
         }
     }
 
-    /// 去掉 XML 不允许的字符和整个 DOCTYPE（后者可被用来读取外部文件或制造实体膨胀）。
+    /// Strip invalid XML characters and the entire DOCTYPE to prevent external file access and entity expansion.
     private static func clean(_ s: String) -> String {
         guard let start = s.firstIndex(of: "<") else { return "" }
         var scalars = String.UnicodeScalarView()
@@ -102,8 +102,8 @@ final class XMLDocument {
         return t
     }
 
-    /// 在 CDATA 和注释之外，把裸 & 和 HTML 命名实体改成合法写法。
-    /// 直接用恢复模式会悄悄丢掉链接里的参数名。
+    /// Outside CDATA and comments, convert bare ampersands and named HTML entities to valid XML.
+    /// Using recovery mode directly can silently drop query parameter names from links.
     private static func repair(_ s: String) -> String {
         var out = "", rest = s[...]
         while !rest.isEmpty {
@@ -139,7 +139,7 @@ final class XMLDocument {
     }
 }
 
-/// 解析 HTML 片段或网页。
+/// Parse an HTML fragment or web page.
 final class HTMLDocument {
     private let doc: htmlDocPtr
     let root: XNode
@@ -158,7 +158,7 @@ final class HTMLDocument {
 
     deinit { xmlFreeDoc(doc) }
 
-    /// 按文档顺序访问全部元素；返回 false 表示跳过其子节点。不使用递归，畸形的深层嵌套不会耗尽栈。
+    /// Visit elements in document order. Return false to skip children. Iteration avoids stack overflow on deeply nested malformed input.
     func walk(_ visit: (XNode) -> Bool) {
         var node: XNode? = root
         while let n = node {

@@ -1,6 +1,6 @@
 import Foundation
 
-/// 把文章列表和日期分组映射为表格行。只保存分组的起点，因此十几万篇文章也不占多少内存。
+/// Map articles and date groups to table rows. Storing only group offsets keeps memory use low even for hundreds of thousands of articles.
 struct ListRows {
     enum Kind: Equatable { case group(String), article(Int) }
 
@@ -26,7 +26,7 @@ struct ListRows {
     var isEmpty: Bool { entries.isEmpty }
 
     func kind(_ row: Int) -> Kind {
-        // 第 k 个分组标题位于第 start + k 行。
+        // The heading for group k appears at row start + k.
         var lo = 0, hi = groups.count
         while lo < hi {
             let mid = (lo + hi) / 2

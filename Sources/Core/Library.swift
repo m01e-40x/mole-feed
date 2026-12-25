@@ -1,7 +1,7 @@
 import Foundation
 
-/// 一份打开的资料库：数据库连接、图片缓存和抓取。
-/// 可以在运行中整体关闭，再从同一位置或新位置打开。
+/// An open library manages database connections, image caching, and feed fetching.
+/// The app can close the entire library and reopen it at the same or a new location while running.
 final class Library: Sendable {
     static let folderName = "MoleFeed Library"
 
@@ -20,7 +20,7 @@ final class Library: Sendable {
         self.root = root
         let db = Self.database(root)
         try FileManager.default.createDirectory(at: db.deletingLastPathComponent(), withIntermediateDirectories: true)
-        // 防止两个程序同时写同一份数据。
+        // Prevent two processes from writing to the same library concurrently.
         lock = try FileLock(db.deletingLastPathComponent().appending(path: ".lock"))
         store = try Store(path: db.path, backup: db.deletingPathExtension().appendingPathExtension("backup.sqlite"))
         reader = try Reader(path: db.path)
@@ -31,7 +31,7 @@ final class Library: Sendable {
         try? cache.setResourceValues(values)
     }
 
-    /// 关闭全部文件。返回后可以安全推出磁盘或移动文件夹。
+    /// Close all files. Once this returns, the drive can be ejected or the folder moved safely.
     func close() async {
         await images.close()
         await reader.close()

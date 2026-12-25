@@ -3,7 +3,7 @@ import CryptoKit
 import Foundation
 import ImageIO
 
-/// 下载、缩小并缓存所有图片：缩略图、网站图标和正文图片。
+/// Download, downsample, and cache thumbnails, site icons, and article images.
 actor ImagePipeline {
     enum Kind: Sendable, Hashable {
         case thumbnail(width: Int, height: Int)
@@ -38,9 +38,9 @@ actor ImagePipeline {
         for b in bodies.values { _ = await b.task.value }
     }
 
-    // MARK: 缩略图与图标
+    // MARK: Thumbnails and icons
 
-    /// 依次尝试候选地址，返回第一张合适的图片。
+    /// Try candidate URLs in order and return the first suitable image.
     func image(_ candidates: [String], _ kind: Kind) async -> CGImage? {
         for url in candidates {
             if Task.isCancelled || closed { return nil }
@@ -69,7 +69,7 @@ actor ImagePipeline {
             guard let data = fetched, let size = Self.size(data) else { return nil }
             var fill: (Int, Int)?
             if case .thumbnail(let w, let h) = kind {
-                // 太小的图多半是图标或统计像素。
+                // Tiny images are usually icons or tracking pixels.
                 guard size.0 >= 100, size.1 >= 60 else { return nil }
                 fill = (w, h)
             }
@@ -84,16 +84,16 @@ actor ImagePipeline {
         return result
     }
 
-    /// 微信图床支持直接返回小图，可省去大部分流量。
+    /// WeChat's image host can serve smaller images directly to save bandwidth.
     static func thumbnailURL(_ url: String) -> String {
         guard url.contains("mmbiz.qpic.cn"), let r = url.range(of: "/0", options: .backwards),
               r.upperBound == url.endIndex || url[r.upperBound] == "?" else { return url }
         return url.replacingCharacters(in: r, with: "/300")
     }
 
-    // MARK: 正文图片
+    // MARK: Article images
 
-    /// - Parameter referer: 文章所在网站；仅在不带来源被拒绝后才使用。
+    /// - Parameter referer: The article's site, used only after a request without a referrer is rejected.
     func body(_ url: String, referer: String?) async -> (data: Data, mime: String)? {
         let key = Self.hash(url)
         if bodies[key] != nil { return await join(key) }
@@ -102,10 +102,10 @@ actor ImagePipeline {
             if let data = try? Data(contentsOf: file), let mime = Self.mime(data) { Self.touch(file); return (data, mime) }
             var data = await self.download(url)
             if data == nil, let referer, !url.contains("qpic.cn") { data = await self.download(url, referer: referer) }
-            // 有的代理地址把原图地址放在参数里。
+            // Some proxies include the original image URL in a query parameter.
             if data == nil, let inner = Self.embedded(url) { data = await self.download(inner) }
             guard var d = data, var mime = Self.mime(d) else { return nil }
-            // 远大于显示宽度的静态图先缩小，减少网页进程的内存。
+            // Downsample oversized static images before display to reduce the web process's memory footprint.
             if let s = Self.size(d), max(s.0, s.1) > 0, s.0 > 2600, CGImageSourceCreateWithData(d as CFData, nil).map(CGImageSourceGetCount) == 1,
                let scaled = Self.decode(d, maxPixel: Int(Double(max(s.0, s.1)) * 1300 / Double(s.0)), fill: nil),
                let e = Self.encode(scaled, png: mime == "image/png") {
@@ -119,7 +119,7 @@ actor ImagePipeline {
         return await join(key)
     }
 
-    /// 等待下载结果。没有人再需要时取消下载，把位置让给新文章的图片。
+    /// Wait for the download. Cancel it when no callers remain to free up a slot for the next article.
     private func join(_ key: String) async -> (data: Data, mime: String)? {
         guard let b = bodies[key] else { return nil }
         bodies[key]!.users += 1
@@ -138,9 +138,9 @@ actor ImagePipeline {
         URLComponents(string: url)?.queryItems?.compactMap(\.value).first { FeedParser.isHTTP($0) }
     }
 
-    // MARK: 下载
+    // MARK: Downloads
 
-    /// 默认不带 Referer。以能否解码为图片判断成功：防盗链的占位图状态码也是 200。
+    /// Omit Referer by default. Check image decoding because hotlink protection can also return HTTP 200.
     private func download(_ url: String, referer: String? = nil) async -> Data? {
         await acquire()
         defer { release() }
@@ -159,16 +159,16 @@ actor ImagePipeline {
         if waiting.isEmpty { slots -= 1 } else { waiting.removeFirst().resume() }
     }
 
-    // MARK: 网站图标
+    // MARK: Site icons
 
-    /// 只从网站自身或源声明的图片获取，不使用第三方图标服务。
-    /// - Returns: 确实没有图标时为 nil。网站暂时连不上时抛出错误，以后再试。
+    /// Use only the site itself or images declared by the feed. Avoid third-party icon services.
+    /// - Returns: nil if the site has no icon. Temporary connection failures throw so callers can retry later.
     func findIcon(feedURL: String, siteURL: String?, imageURL: String?) async throws -> String? {
         struct Unreachable: Error {}
         var reached = true
         let feedHost = URL(string: feedURL)?.host(), site = siteURL.flatMap { URL(string: $0) }
         var candidates: [String] = []
-        // 桥接源的“网站”指向桥接站自己，此时源声明的头像更准确。
+        // Bridged feeds may link to the bridge itself, making the feed's own avatar more accurate.
         if let imageURL, site == nil || site?.host() == feedHost && Self.isBridge(feedURL) { candidates.append(imageURL) }
         if let page = site ?? URL(string: feedURL).flatMap({ URL(string: "/", relativeTo: $0)?.absoluteURL }) {
             let r = try? await http.get(page.absoluteString, limit: Tuning.pageSizeLimit)
@@ -189,7 +189,7 @@ actor ImagePipeline {
         return ["rsshub", "wechat", "weixin", "werss", "wewe", "/feeds/", "feeddd"].contains { l.contains($0) }
     }
 
-    // MARK: 缓存管理
+    // MARK: Cache management
 
     func usage() -> Int64 { Self.files(folder).reduce(0) { $0 + $1.size } }
 
@@ -198,7 +198,7 @@ actor ImagePipeline {
         failed = [:]
     }
 
-    /// 超过上限时删除最久未使用的文件，直到低于上限的八成。
+    /// When over the limit, evict least recently used files until usage drops below 80% of the limit.
     func trim() {
         for (sub, limit) in [("images", Self.bodyLimit), ("thumbs", Self.smallLimit)] {
             var files = Self.files(folder.appending(path: sub))
@@ -225,7 +225,7 @@ actor ImagePipeline {
         try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: file.path)
     }
 
-    // MARK: 图像处理
+    // MARK: Image processing
 
     private static func hash(_ s: String) -> String { SHA256.hash(data: Data(s.utf8)).prefix(16).map { String(format: "%02x", $0) }.joined() }
 
@@ -253,16 +253,16 @@ actor ImagePipeline {
         }
     }
 
-    /// 解码并缩小。给出 fill 时裁剪为该比例，避免把整张大图留在内存里。
+    /// Decode and downsample. When fill is set, crop to that aspect ratio to avoid keeping the full image in memory.
     private static func decode(_ d: Data, maxPixel: Int, fill: (Int, Int)?) -> CGImage? {
         guard let s = CGImageSourceCreateWithData(d as CFData, [kCGImageSourceShouldCache: false] as CFDictionary) else { return nil }
         var target = maxPixel, index = 0
         if let (w, h) = fill, let (iw, ih) = size(d) {
-            // 缩小后短边仍须盖满目标区域。
+            // The shorter side must still cover the target area after downsampling.
             let scale = max(Double(w) / Double(iw), Double(h) / Double(ih))
             target = Int((Double(max(iw, ih)) * min(scale, 1)).rounded(.up))
         }
-        // 图标文件常含多个尺寸，取最大的一张。
+        // Icon files often contain several sizes. Pick the largest.
         if fill == nil, CGImageSourceGetType(s) as String? == "com.microsoft.ico" {
             index = (0..<CGImageSourceGetCount(s)).max { a, b in
                 func width(_ i: Int) -> Int { (CGImageSourceCopyPropertiesAtIndex(s, i, nil) as? [CFString: Any])?[kCGImagePropertyPixelWidth] as? Int ?? 0 }

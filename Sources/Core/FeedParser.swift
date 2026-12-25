@@ -11,7 +11,7 @@ enum FeedParseError: Error, LocalizedError {
     }
 }
 
-/// 解析 RSS 0.9x/1.0/2.0、Atom 和 JSON Feed。
+/// Parse RSS 0.9x/1.0/2.0, Atom, and JSON Feed.
 enum FeedParser {
     static func parse(_ data: Data, charset: String?) throws -> ParsedFeed {
         guard !data.isEmpty else { throw FeedParseError.empty }
@@ -42,12 +42,12 @@ enum FeedParser {
         return head.contains("<!doctype html") || head.contains("<html")
     }
 
-    // MARK: 命名空间
+    // MARK: Namespaces
 
     private enum NS { case none, content, dc, media, atom, itunes, feedburner, other }
 
     private static func ns(_ n: XNode) -> NS {
-        // 前缀未声明时 libxml2 会把 “dc:creator” 整个当作名称。
+        // For undeclared prefixes, libxml2 treats the entire string “dc:creator” as the name.
         if let uri = n.namespace?.lowercased() {
             if uri.contains("purl.org/rss/1.0/modules/content") { return .content }
             if uri.contains("purl.org/dc/") { return .dc }
@@ -88,7 +88,7 @@ enum FeedParser {
             default: break
             }
         }
-        // RSS 1.0 的 item 和 image 在 channel 外面。
+        // RSS 1.0 places item and image outside channel.
         for n in root.elements {
             if local(n) == "item" { nodes.append(n) }
             if local(n) == "image", feed.imageURL == nil { feed.imageURL = n.elements.first { local($0) == "url" }?.text.trimmed.nonEmpty }
@@ -115,7 +115,7 @@ enum FeedParser {
                 permalink = n.attr("isPermaLink")?.lowercased() != "false"
             case (.content, "encoded"): encoded = n.text
             case (.atom, "content"): atomContent = atomText(n)
-            // 有的源把未转义的 HTML 直接写在 description 里。
+            // Some feeds put unescaped HTML directly in description.
             case (.none, "description"): description = n.elements.isEmpty ? n.text : n.innerXML
             case (.none, "pubdate"): date = n.text.trimmed.nonEmpty
             case (.dc, "date"), (.dc, "created"): dcDate = n.text.trimmed.nonEmpty
@@ -136,7 +136,7 @@ enum FeedParser {
         out.rawDate = date ?? dcDate ?? updated
         out.published = [date, dcDate, updated].compactMap { $0 }.lazy.compactMap { FeedDate.parse($0, defaultOffset: offset) }.first
         out.images = thumbs.sorted { $0.1 > $1.1 }.map(\.0) + extra
-        // 正文没有图片时，摘要里可能有。
+        // The summary may contain images even when the body has none.
         if !encoded.trimmed.isEmpty, description.contains("<img"), !encoded.contains("<img") {
             out.images += HTMLText.extract(description).images
         }
@@ -158,7 +158,7 @@ enum FeedParser {
         return n.attr("medium") == nil && [".jpg", ".jpeg", ".png", ".gif", ".webp"].contains { path.hasSuffix($0) }
     }
 
-    /// “info@x.com (The Hacker News)” 只取括号中的名称。
+    /// For “info@x.com (The Hacker News)”, keep only the name in parentheses.
     private static func cleanAuthor(_ s: String) -> String {
         s.contains("@") ? s.firstMatch(#"\(([^)]+)\)"#, group: 1) ?? s : s
     }
@@ -224,7 +224,7 @@ enum FeedParser {
         n.elements.first { local($0) == "name" }.flatMap { plain($0.text).nonEmpty }
     }
 
-    /// Atom 内容统一转为 HTML。
+    /// Convert all Atom content to HTML.
     private static func atomText(_ n: XNode) -> String {
         switch n.attr("type")?.lowercased() ?? "text" {
         case "xhtml": n.elements.first.map(\.innerXML) ?? n.text
@@ -233,7 +233,7 @@ enum FeedParser {
         }
     }
 
-    /// Atom 明确标注了标题的类型，因此不需要猜测其中的 “<” 是不是标签。
+    /// Atom specifies the title type, so there's no need to guess whether “<” starts a tag.
     private static func atomTitle(_ n: XNode) -> String {
         switch n.attr("type")?.lowercased() {
         case "html", "text/html": HTMLText.extract(n.text).text
@@ -241,12 +241,12 @@ enum FeedParser {
         }
     }
 
-    // MARK: 共用
+    // MARK: Shared helpers
 
     private static let inlineTag = try! NSRegularExpression(
         pattern: #"</?(?:b|i|em|strong|span|a|br|code|sub|sup|font|wbr|u|mark|small)(?:\s[^<>]*)?/?>"#, options: .caseInsensitive)
 
-    /// 标题只去掉行内标签。安全类文章的标题常含 “<script>”，不能当作标签删除。
+    /// Strip only inline formatting from titles. Security articles often use literal “<script>” in their titles.
     private static func plain(_ s: String) -> String {
         var t = s
         if t.contains("<") { t = inlineTag.stringByReplacingMatches(in: t, range: NSRange(t.startIndex..., in: t), withTemplate: "") }
@@ -270,7 +270,7 @@ enum FeedParser {
     private static func bodyHTML(_ candidates: [String]) -> String {
         guard let s = candidates.first(where: { !$0.trimmed.isEmpty }) else { return "" }
         if s.range(of: #"<[a-zA-Z!/][^>]*>"#, options: .regularExpression) != nil { return s }
-        // 纯文本：保留换行，每行一段。已含实体的内容不再次转义。
+        // Preserve plain-text line breaks with one paragraph per line. Avoid escaping existing entities twice.
         let hasEntities = entity.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)) != nil
         return s.split(whereSeparator: \.isNewline).map { String($0).trimmed }.filter { !$0.isEmpty }
             .map { "<p>\(hasEntities ? $0.replacingOccurrences(of: "<", with: "&lt;") : HTMLText.escape($0))</p>" }.joined()
@@ -297,7 +297,7 @@ enum FeedParser {
         feed.expired = o["expired"] as? Bool ?? false
         let shared = author(o), zh = (o["language"] as? String)?.lowercased().hasPrefix("zh") ?? false
         feed.items = (o["items"] as? [[String: Any]] ?? []).compactMap { d in
-            // 规范要求丢弃没有 id 的条目。
+            // The specification requires discarding entries without an ID.
             guard let id = (d["id"] as? String)?.nonEmpty ?? (d["id"] as? NSNumber)?.stringValue else { return nil }
             var out = ParsedItem()
             out.guid = id

@@ -1,12 +1,12 @@
 import Foundation
 import libxml2
 
-/// 把不可信的正文 HTML 重新生成为只含白名单标签和属性的 HTML。
-/// 输出完全由本代码拼接，所有文字和属性都经过转义。
+/// Rebuild untrusted article HTML using only allowed tags and attributes.
+/// Generate all markup here and escape every text node and attribute value.
 struct HTMLSanitizer {
     struct Output: Sendable {
         var html = ""
-        /// 允许 rrimg 协议加载的图片原地址；页面里只出现序号。
+        /// Original image URLs allowed through rrimg. The page contains only their indices.
         var images: [String] = []
         var cjkRatio = 0.0
     }
@@ -46,13 +46,13 @@ struct HTMLSanitizer {
         guard n.isElement else { return }
         let name = n.name.lowercased()
         if Self.dropped.contains(name) { return }
-        // 嵌套过深的畸形内容只保留文字，避免递归耗尽栈。
+        // Keep only text in excessively deep malformed trees to prevent stack overflow.
         if depth > Self.maxDepth { out.html += HTMLText.escape(n.text); return }
         switch name {
         case "img": image(n); return
         case "iframe", "video", "audio": embed(n, name); return
         case "h1", "h2":
-            // 有的源在正文开头重复一遍标题。
+            // Some feeds repeat the title at the start of the body.
             if let t = dropTitle, out.html.count < 400, HTMLText.collapse(n.text) == t { return }
         default: break
         }
@@ -92,7 +92,7 @@ struct HTMLSanitizer {
         return s
     }
 
-    /// 目录、脚注等页内链接。
+    /// In-page links such as tables of contents and footnotes.
     private func localAnchor(_ href: String) -> String? {
         if href.hasPrefix("#") { return href.count > 1 ? String(href.dropFirst()).removingPercentEncoding : nil }
         guard let u = URL(string: href, relativeTo: base)?.absoluteURL, let f = u.fragment(percentEncoded: false)?.nonEmpty, let base,
@@ -118,18 +118,18 @@ struct HTMLSanitizer {
             return
         }
         guard let u = URL(string: raw, relativeTo: base)?.absoluteURL, ["http", "https"].contains(u.scheme?.lowercased()) else { return }
-        // 已知尺寸时预留空间；脚本在图片接近可见时才填入 src。
+        // Reserve space when dimensions are known. The script sets src as the image approaches the viewport.
         var size = ""
         let kind = (n.attr("class") ?? "").lowercased()
         if kind.contains("wp-smiley") || kind.split(separator: " ").contains("emoji") || u.path.contains("/images/core/emoji/") || w == nil && (h ?? 99) <= 32 {
-            // 表情和行内小图标按文字大小显示。
+            // Size emoji and small inline icons to match the text.
             size = " class=\"emoji\""
         } else if let w, h == nil, w < 20_000 { size = " width=\"\(Int(w))\" class=\"unsized\"" } else if let w, let h, w > 0, h > 0, w < 20_000, h < 20_000 { size = " width=\"\(Int(w))\" height=\"\(Int(h))\"" } else { size = " class=\"unsized\"" }
         out.html += "<img data-rr=\"\(out.images.count)\" alt=\"\(alt)\"\(size)>"
         out.images.append(u.absoluteString)
     }
 
-    /// 视频等嵌入内容改为在浏览器中打开的链接。
+    /// Replace embedded media such as videos with links that open in the browser.
     private mutating func embed(_ n: XNode, _ name: String) {
         let src = n.attr("src")?.nonEmpty ?? n.attr("data-src")?.nonEmpty ?? n.elements.first { $0.name == "source" }?.attr("src")
         guard var u = src.flatMap(link), !u.hasPrefix("mailto:") else { return }

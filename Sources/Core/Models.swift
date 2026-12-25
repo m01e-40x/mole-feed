@@ -1,6 +1,6 @@
 import Foundation
 
-/// 时间一律以 Unix 秒保存。
+/// Store all timestamps as Unix time in seconds.
 typealias Timestamp = Int64
 
 extension Date {
@@ -8,7 +8,7 @@ extension Date {
     init(_ t: Timestamp) { self.init(timeIntervalSince1970: TimeInterval(t)) }
 }
 
-/// 集中存放所有可调的数值，避免散落在各处。
+/// Keep tunable values together in one place.
 enum Tuning {
     static let day: Timestamp = 86_400
     static let userAgent = "MoleFeed/1.0"
@@ -45,7 +45,7 @@ struct Feed: Identifiable, Hashable, Sendable {
 
     var name: String { customTitle ?? title }
 
-    /// 偶发失败不打扰用户；持续失败或已停止时才显示警告。
+    /// Show a warning only for persistent failures or stopped feeds to avoid interruptions for transient errors.
     func needsAttention(now: Timestamp = Date().timestamp) -> Bool {
         if stopped { return true }
         if lastSuccessAt == nil && errorCount > 0 { return true }
@@ -63,11 +63,11 @@ struct Folder: Identifiable, Hashable, Sendable {
     var feedIDs: [Int64]
 }
 
-/// 侧栏需要的全部订阅信息。
+/// All subscription details needed by the sidebar.
 struct Subscriptions: Sendable {
     var folders: [Folder] = []
     var feeds: [Int64: Feed] = [:]
-    /// 不属于任何文件夹的源，已排好序。
+    /// Sorted feeds that belong to no folder.
     var looseFeedIDs: [Int64] = []
 
     func folders(of feedID: Int64) -> [Folder] { folders.filter { $0.feedIDs.contains(feedID) } }
@@ -107,7 +107,7 @@ enum Scope: Hashable, Sendable {
         }
     }
 
-    /// 收藏和历史按操作时间排列，不受“只看未读”影响。
+    /// Sort saved articles and history by action time, regardless of the unread filter.
     var isChronicle: Bool { self == .readLater || self == .recentlyRead }
 }
 
@@ -119,7 +119,7 @@ struct ViewState: Equatable, Sendable {
     var unreadOnly = true
 }
 
-/// 列表只持有编号和日期，行内容在即将显示时才读取。
+/// Keep only IDs and dates in the list. Load row content just before display.
 struct ListEntry: Hashable, Sendable {
     var id: Int64
     var date: Timestamp
@@ -127,7 +127,7 @@ struct ListEntry: Hashable, Sendable {
 
 struct Snapshot: Sendable {
     var entries: [ListEntry] = []
-    /// 生成快照时最大的文章编号；“全部标为已读”以此为界，不影响之后到达的文章。
+    /// Highest article ID in the snapshot. Use it as the cutoff for “Mark All as Read” to exclude later arrivals.
     var maxID: Int64 = 0
 }
 

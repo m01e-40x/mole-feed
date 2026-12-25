@@ -20,7 +20,7 @@ enum DiscoveryError: Error, LocalizedError {
     }
 }
 
-/// 根据网站地址查找它提供的订阅源。
+/// Discover feeds from a website URL.
 struct FeedDiscovery: Sendable {
     let http: HTTPClient
 
@@ -28,7 +28,7 @@ struct FeedDiscovery: Sendable {
         guard let url = FeedURL.clean(input) else { throw DiscoveryError.badAddress }
         let reply: HTTPReply
         do { reply = try await load(url) } catch {
-            // 用户没写协议时先试 https，失败再试 http。
+            // If the user omits the scheme, try HTTPS first and fall back to HTTP.
             guard !input.contains("://"), url.hasPrefix("https://"), let r = try? await load("http://" + url.dropFirst(8)) else {
                 throw DiscoveryError.unreachable(error.localizedDescription)
             }
@@ -57,14 +57,14 @@ struct FeedDiscovery: Sendable {
 
     private func preview(_ r: HTTPReply, _ requested: String) -> DiscoveredFeed? {
         guard let p = try? FeedParser.parse(r.data, charset: r.charset), !p.items.isEmpty || !p.title.isEmpty else { return nil }
-        // 临时跳转的目标可能过期，只有永久跳转才改用新地址。
+        // Temporary redirect targets can expire. Update the URL only for permanent redirects.
         let url = r.redirects.allSatisfy { $0 == 301 || $0 == 308 } ? r.finalURL.absoluteString : requested
         return DiscoveredFeed(url: url, title: p.title.nonEmpty ?? r.finalURL.host() ?? url,
                               siteURL: p.siteURL.flatMap { URL(string: $0, relativeTo: r.finalURL)?.absoluteString },
                               latest: p.items.prefix(3).map { $0.title.nonEmpty ?? "Untitled" })
     }
 
-    /// 页面声明的订阅源；评论源排在最后。
+    /// Feeds advertised by the page, with comment feeds last.
     static func links(_ html: String, base: URL) -> [String] {
         guard let doc = HTMLDocument(html) else { return [] }
         var declared: [(String, Bool)] = [], anchors: [String] = []
@@ -88,7 +88,7 @@ struct FeedDiscovery: Sendable {
         return list.isEmpty ? anchors : list
     }
 
-    /// 网站图标地址，按优先级排列。
+    /// Site icon URLs in priority order.
     static func icons(_ html: String, base: URL) -> [String] {
         guard let doc = HTMLDocument(html) else { return [] }
         var out: [(String, Int)] = []

@@ -14,7 +14,7 @@ struct RefreshSummary: Sendable {
     var offline = false
 }
 
-/// 安排全部抓取：全局并发、每主机一个、失败退避、限流暂停。
+/// Schedule fetches with a global concurrency limit, one request per host, failure backoff, and rate-limit pauses.
 actor RefreshCoordinator {
     private let store: Store
     private let http: HTTPClient
@@ -45,17 +45,17 @@ actor RefreshCoordinator {
         try? await store.reschedule(interval: seconds)
     }
 
-    /// 自动刷新：只抓取到期的源。提前 5 分钟内到期的也一起处理，避免多等一整轮。
+    /// Automatic refresh includes feeds due within five minutes so they don't wait another cycle.
     func refreshDue() async -> RefreshSummary { await run(await due(), manual: false) }
 
-    /// 是否有源需要抓取。定时检查时先问一次，没有就什么都不做。
+    /// Check whether any feeds are due before starting a scheduled refresh.
     func isDue() async -> Bool { await !due().isEmpty }
 
     private func due() async -> [Store.FetchTarget] {
         (try? await store.fetchTargets(due: Date().timestamp + min(300, interval / 5))) ?? []
     }
 
-    /// 手动刷新：忽略间隔，但不越过服务器要求的等待期。
+    /// Manual refresh skips the interval but honors server-requested delays.
     func refresh(_ ids: [Int64]) async -> RefreshSummary {
         await run((try? await store.fetchTargets(ids: ids, now: Date().timestamp)) ?? [], manual: true)
     }
@@ -67,7 +67,7 @@ actor RefreshCoordinator {
         finishIfIdle()
     }
 
-    /// 等正在写入的任务结束，之后才能安全关闭数据库。
+    /// Wait for active writes to finish before closing the database.
     func drain() async {
         while active > 0 { try? await Task.sleep(for: .milliseconds(20)) }
     }
@@ -86,7 +86,7 @@ actor RefreshCoordinator {
         guard !closed else { return RefreshSummary() }
         var added = 0
         for t in targets where !inFlight.contains(t.id) {
-            // 一分钟内已抓取过的源不重复请求。
+            // Skip feeds fetched within the last minute.
             if manual, t.errorCount == 0, let last = t.lastAttempt, now - last < 60 { continue }
             let host = URL(string: t.url)?.host()?.lowercased() ?? ""
             if let until = paused[host] {
@@ -150,7 +150,7 @@ actor RefreshCoordinator {
         if !w.isEmpty { onChange(progress) }
     }
 
-    /// 把同一主机还没开始的源推迟，不计为错误。
+    /// Defer pending feeds on the same host without counting failures.
     private func skipHost(_ host: String, until: Timestamp) async {
         let rest = queue.removeValue(forKey: host) ?? []
         guard !rest.isEmpty else { return }
@@ -218,7 +218,7 @@ actor RefreshCoordinator {
 
     private func networkFailure(_ error: Error, _ t: Store.FetchTarget, _ host: String) async {
         let now = Date().timestamp
-        // 数据库错误不是源的错误，交给上层处理。
+        // Propagate database errors to the caller without penalizing the feed.
         if error is SQLiteError { summary.failed[t.id] = error.localizedDescription; return }
         let code = (error as? URLError)?.code
         if code == .notConnectedToInternet || code == .dataNotAllowed {
@@ -227,7 +227,7 @@ actor RefreshCoordinator {
             return
         }
         unreachable.insert(host)
-        // 多个主机全部连不上、没有一个成功：多半是本机网络或代理的问题，不归咎于源。
+        // If several hosts are unreachable and none succeed, suspect a local network or proxy problem and spare the feeds a failure count.
         if !reachedAny && unreachable.count >= 5 {
             summary.offline = true
             await postponeEverything(t, now)
@@ -258,7 +258,7 @@ actor RefreshCoordinator {
         return Timestamp(v) ?? FeedDate.parse(v).map { $0 - now }
     }
 
-    /// 连续两次都是永久跳转到同一地址才更新订阅地址，防止公共 WiFi 的登录页改坏地址。
+    /// Require two consecutive permanent redirects to the same URL to prevent public Wi-Fi login pages from replacing feed URLs.
     private func followPermanentRedirect(_ r: HTTPReply, _ t: Store.FetchTarget) async throws {
         let final = r.finalURL.absoluteString
         guard !r.redirects.isEmpty, r.redirects.allSatisfy({ $0 == 301 || $0 == 308 }), final != t.url,

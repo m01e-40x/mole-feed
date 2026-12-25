@@ -2,7 +2,7 @@ import Foundation
 import libxml2
 
 enum HTMLEntity {
-    /// 解码单个实体，例如 “&eacute;” 或 “&#x4e2d;”。
+    /// Decode a single entity such as “&eacute;” or “&#x4e2d;”.
     static func decode(_ whole: String) -> String? {
         let body = whole.dropFirst().dropLast()
         if body.hasPrefix("#") {
