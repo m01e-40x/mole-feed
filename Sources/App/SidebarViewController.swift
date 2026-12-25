@@ -217,8 +217,8 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         var selected = false
         if let s = scope(i) {
             selected = model.page == .scope(s)
-            v.count = Theme.count(model.unreadCount(s))
             v.exactCount = model.unreadCount(s)
+            v.count = Theme.count(v.exactCount)
         }
         switch i {
         case .today: v.set("Today", symbol: "sun.max")
@@ -227,12 +227,15 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         case .goTo: v.set("Go to…", symbol: "arrow.up.right")
         case .readLater: v.set("Read later", symbol: "bookmark")
         case .recentlyRead: v.set("Recently read", symbol: "clock")
-        case .all: v.set("All", symbol: "list.bullet.below.rectangle")
+        case .all:
+            v.set("All", symbol: "list.bullet.below.rectangle")
+            v.feedCount = model.subs.feeds.count
         case .caption(let s): v.setCaption(s)
         case .noMatch: v.setCaption("No matching feeds")
         case .searchInstead: v.set("Search articles instead", symbol: "magnifyingglass")
         case .folder(let id, let favorite):
             let f = model.subs.folder(id)
+            v.feedCount = f?.feedIDs.count
             let open = !query.isEmpty || f?.isExpanded == true
             v.set(f?.name ?? "", symbol: favorite ? "folder" : open ? "chevron.down" : "chevron.right", symbolSize: favorite ? 14 : 11)
             if !favorite { v.onIcon = { [weak self] in if self?.query.isEmpty == true { self?.model.setExpanded(id, !open) } } }
@@ -461,6 +464,7 @@ final class SidebarCell: NSView {
     private let iconButton = IconButton("chevron.down", "Expand or Collapse", size: 11)
     private var title = "", caption = false, indent: CGFloat = 0, letter: String?
     var count = "", exactCount = 0
+    var feedCount: Int?
     var warning: String?
     var terms: [String] = []
     var selected = false, cursor = false
@@ -485,6 +489,7 @@ final class SidebarCell: NSView {
     override var isFlipped: Bool { true }
 
     func reset() {
+        feedCount = nil
         count = ""; exactCount = 0; warning = nil; terms = []; selected = false; cursor = false; caption = false; indent = 0; letter = nil
         onMore = nil; onIcon = nil
         hovering = false
@@ -514,8 +519,11 @@ final class SidebarCell: NSView {
         icon.frame = NSRect(x: 14 + indent, y: 7, width: 18, height: 18)
         iconButton.frame = NSRect(x: 11 + indent, y: 4, width: 24, height: 24)
         more.frame = NSRect(x: bounds.width - 40, y: 4, width: 24, height: 24)
-        toolTip = warning ?? (exactCount >= 1000 ? "\(title) — \(exactCount.formatted()) unread" : title)
-        setAccessibilityLabel(exactCount > 0 ? "\(title), \(exactCount) unread" : title)
+        var label = title
+        if let n = feedCount { label += ", \(n.formatted()) \(n == 1 ? "feed" : "feeds")" }
+        if exactCount > 0 { label += ", \(exactCount.formatted()) unread" }
+        toolTip = warning ?? (feedCount != nil || exactCount >= 1000 ? label : title)
+        setAccessibilityLabel(label)
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -553,7 +561,18 @@ final class SidebarCell: NSView {
             right -= 18
         }
         let x = 44 + indent
-        draw(title, selected ? Theme.bodyBold : Theme.body, Theme.text, NSRect(x: x, y: y, width: max(0, right - x), height: 17))
+        let font = selected ? Theme.bodyBold : Theme.body
+        if let feedCount {
+            // Reserve the count's width so long names truncate without hiding the total.
+            let suffix = NSAttributedString(string: "(\(feedCount.formatted()))",
+                                            attributes: [.font: Theme.count, .foregroundColor: Theme.secondary])
+            let size = suffix.size()
+            right -= ceil(size.width) + 5
+            let titleWidth = ceil((title as NSString).size(withAttributes: [.font: font]).width)
+            let start = min(x + titleWidth, right) + 5
+            suffix.draw(at: NSPoint(x: start, y: (bounds.height - size.height) / 2))
+        }
+        draw(title, font, Theme.text, NSRect(x: x, y: y, width: max(0, right - x), height: 17))
     }
 
     private func draw(_ s: String, _ font: NSFont, _ color: NSColor, _ r: NSRect) {
