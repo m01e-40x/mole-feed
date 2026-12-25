@@ -1,0 +1,907 @@
+import AppKit
+import Observation
+
+enum Page: Hashable { case scope(Scope), search }
+
+struct Toast: Equatable {
+    var text: String
+    var undo = false
+}
+
+/// 应用状态和全部操作。界面只读取这里的数据并调用这里的方法。
+@MainActor @Observable
+final class AppModel {
+    enum Phase: Equatable { case starting, ready, unavailable(path: String, volume: String?), failed(String), moving }
+
+    enum Event {
+        case phase, subscriptions, counts, page, progress, reader, selection, newArticles, toast
+        /// reset 表示换了内容，应回到顶部；否则保持滚动位置。
+        case list(reset: Bool)
+        case rows(Set<Int64>)
+    }
+
+    private(set) var phase = Phase.starting
+    private(set) var subs = Subscriptions()
+    private(set) var unread: [Int64: Int] = [:]
+    private(set) var progress = RefreshProgress()
+    private(set) var toast: Toast?
+    @ObservationIgnored private(set) var index = FeedIndex()
+
+    // 当前页面
+    private(set) var page = Page.scope(.all)
+    private(set) var loading = false
+    @ObservationIgnored private(set) var rows = ListRows()
+    @ObservationIgnored private var snapshot = Snapshot()
+    @ObservationIgnored private var staged: Snapshot?
+    private(set) var newCount = 0
+    private(set) var selected: Int64?
+    private(set) var openID: Int64?
+    /// 连续翻页尚未停下，正文暂不加载。
+    private(set) var skimming = false
+    private(set) var caughtUp = false
+    var search = SearchRequest()
+    private(set) var searchTerms: [String] = []
+    private(set) var searchTruncated = false
+
+    @ObservationIgnored private var views: [String: ViewState] = [:]
+    @ObservationIgnored private var cache: [Int64: ArticleRow] = [:]
+    /// 尚未写入数据库的改动，读取时叠加在结果上。
+    @ObservationIgnored private var pendingRead: [Int64: Bool] = [:]
+    @ObservationIgnored private var pendingSaved: [Int64: Bool] = [:]
+    /// 本次浏览中读过的文章；只看未读时仍留在原位。
+    @ObservationIgnored private var keep: Set<Int64> = []
+    /// 本页中用 “Mark as Read and Hide” 移除的文章，自动更新列表时不再放回。
+    @ObservationIgnored private var hidden: Set<Int64> = []
+    @ObservationIgnored private var token = 0
+    /// 列表正在重新查询；此时到达的新文章等查询完成后再处理。
+    @ObservationIgnored private var reloading = false
+    @ObservationIgnored private var absorbLater = false
+    @ObservationIgnored private var opening = false
+    @ObservationIgnored private var skimTask: Task<Void, Never>?
+    @ObservationIgnored private var toastTask: Task<Void, Never>?
+    @ObservationIgnored private var reloadTask: Task<Void, Never>?
+    @ObservationIgnored private var back: [Page] = []
+    @ObservationIgnored private var forward: [Page] = []
+    @ObservationIgnored private(set) var recentScopes: [Scope] = []
+
+    @ObservationIgnored private(set) var library: Library?
+    @ObservationIgnored private var mainDB: Connection?
+    @ObservationIgnored private var coordinator: RefreshCoordinator?
+    @ObservationIgnored let location: LibraryLocation
+    @ObservationIgnored let undo = UndoManager()
+    @ObservationIgnored let http = HTTPClient()
+    @ObservationIgnored private var observers: [(Event) -> Void] = []
+    /// 列表是否停在顶部，由列表视图提供。
+    @ObservationIgnored var isAtTop: () -> Bool = { true }
+    @ObservationIgnored let icons = NSCache<NSNumber, NSImage>()
+    @ObservationIgnored let thumbs = NSCache<NSString, CGImageBox>()
+    @ObservationIgnored private var iconTasks: Set<Int64> = []
+    @ObservationIgnored private var iconRetry: [Int64: Date] = [:]
+
+    init(location: LibraryLocation = LibraryLocation()) {
+        self.location = location
+        thumbs.totalCostLimit = 32 << 20
+        undo.levelsOfUndo = 50
+    }
+
+    func observe(_ f: @escaping (Event) -> Void) { observers.append(f) }
+    private func emit(_ e: Event) { observers.forEach { $0(e) } }
+
+    // MARK: 资料库的打开与关闭
+
+    func start() async {
+        // 磁盘接入时可能连续收到多个通知，不重复打开。
+        guard library == nil, !opening else { return }
+        switch location.resolve() {
+        case .missing(let path, let volume): set(.unavailable(path: path, volume: volume))
+        case .available(let root): await open(root)
+        }
+    }
+
+    @discardableResult
+    private func open(_ root: URL) async -> Bool {
+        opening = true
+        defer { opening = false }
+        do {
+            let l = try await Task.detached { try Library(root: root) }.value
+            library = l
+            if Settings.checkLibrary {
+                guard try await l.reader.isIntact() else {
+                    throw LocationProblem.unusable("It was damaged when the disk was disconnected. Restore the folder from a backup, or choose another location.")
+                }
+                Settings.checkLibrary = false
+            }
+            mainDB = try Connection(path: Library.database(root).path, queryOnly: true)
+            let c = RefreshCoordinator(store: l.store, interval: Settings.interval) { [weak self] p in
+                Task { @MainActor [weak self] in self?.progressed(p) }
+            }
+            coordinator = c
+            views = try await l.reader.viewStates()
+            subs = try await l.reader.subscriptions()
+            unread = try await l.reader.unreadCounts()
+            index = FeedIndex(subs)
+            if case .scope(let s) = page, s == .all, let saved = Settings.lastScope.flatMap(Scope.init(key:)), exists(saved) { page = .scope(saved) }
+            if case .scope(let s) = page, !exists(s) { page = .scope(.all) }
+            set(.ready)
+            emit(.subscriptions)
+            emit(.page)
+            await reload(reset: true)
+            return true
+        } catch {
+            await closeLibrary()
+            set(.failed(error.localizedDescription))
+            return false
+        }
+    }
+
+    private func set(_ p: Phase) { phase = p; emit(.phase) }
+
+    /// 关闭所有文件。推出磁盘、移动资料库和退出前都要调用。
+    func closeLibrary() async {
+        token += 1
+        reloading = false
+        loading = false
+        absorbLater = false
+        skimTask?.cancel()
+        reloadTask?.cancel()
+        let c = coordinator, l = library
+        coordinator = nil
+        library = nil
+        mainDB?.close()
+        mainDB = nil
+        await c?.close()
+        await c?.drain()
+        await l?.close()
+        progress = RefreshProgress()
+        cache = [:]
+        icons.removeAllObjects()
+    }
+
+    /// 磁盘被推出或消失。
+    /// - Parameter unexpected: 没有经过正常推出，下次打开时先检查数据库。
+    func libraryBecameUnavailable(unexpected: Bool) async {
+        guard library != nil || phase == .ready else { return }
+        if unexpected { Settings.checkLibrary = true }
+        closeReader()
+        // 推出过程中磁盘可能还在，先记下名称。
+        let root = library?.root, path = root?.path ?? ""
+        let name = try? root?.resourceValues(forKeys: [.volumeNameKey]).volumeName
+        await closeLibrary()
+        if case .missing(let p, let v) = location.resolve() { set(.unavailable(path: p, volume: v)) } else { set(.unavailable(path: path, volume: name)) }
+    }
+
+    /// 数据库出错时检查是不是磁盘不见了。
+    private func handle(_ error: Error) {
+        guard let e = error as? SQLiteError, library != nil else { return }
+        if e.isStorageFailure, case .missing = location.resolve() {
+            Task { await libraryBecameUnavailable(unexpected: true) }
+        } else if e.isStorageFailure {
+            show(Toast(text: "MoleFeed couldn't write to the library. \(e.message)"))
+        }
+    }
+
+    private func write(_ body: @escaping @Sendable (Store) async throws -> Void, then: (@MainActor () -> Void)? = nil) {
+        guard let store = library?.store else { return }
+        Task {
+            do { try await body(store) } catch { handle(error) }
+            then?()
+        }
+    }
+
+    /// 移动到新位置。返回旧资料库的位置，由界面询问是否移到废纸篓。
+    func moveLibrary(to root: URL) async throws -> URL? {
+        guard let l = library else { throw CocoaError(.fileNoSuchFile) }
+        let old = l.root
+        let needed = await Task.detached { LibraryMigrator.size(old) }.value
+        try await Task.detached { try LibraryMigrator.check(root, current: old, needed: needed) }.value
+        closeReader()
+        let c = coordinator
+        coordinator = nil
+        await c?.close()
+        await c?.drain()
+        set(.moving)
+        do {
+            try await LibraryMigrator.copy(l, to: root)
+        } catch {
+            await closeLibrary()
+            await start()
+            throw error
+        }
+        await closeLibrary()
+        // 新位置确实能打开之后才更新记录；否则回到原处（原磁盘不在时等它接上）。
+        guard await open(root) else {
+            await start()
+            throw LocationProblem.unusable("")
+        }
+        location.save(root)
+        return old
+    }
+
+    /// 改用另一处已有的资料库，不复制也不合并。
+    func useLibrary(at root: URL) async throws {
+        closeReader()
+        await closeLibrary()
+        forgetSession()
+        guard await open(root) else {
+            let why = if case .failed(let m) = phase { m } else { "" }
+            await start()
+            throw LocationProblem.unusable(why)
+        }
+        location.save(root)
+    }
+
+    /// 换成另一份资料库时，编号全部失去意义：清空撤销记录、浏览历史和当前列表。
+    private func forgetSession() {
+        undo.removeAllActions()
+        dismissToast()
+        page = .scope(.all)
+        Settings.lastScope = nil
+        back = []; forward = []; recentScopes = []
+        keep = []; hidden = []; pendingRead = [:]; pendingSaved = [:]
+        selected = nil
+        search = SearchRequest()
+        iconRetry = [:]
+        snapshot = Snapshot()
+        rows = ListRows()
+    }
+
+    func storageUsage() async -> (data: Int64, cache: Int64) {
+        guard let l = library else { return (0, 0) }
+        let db = Library.database(l.root).deletingLastPathComponent()
+        return (await Task.detached { LibraryMigrator.size(db) }.value, await l.images.usage())
+    }
+
+    func clearCache() async {
+        await library?.images.clear()
+        thumbs.removeAllObjects()
+        icons.removeAllObjects()
+        emit(.subscriptions)
+        emit(.list(reset: false))
+    }
+
+    // MARK: 名称与数量
+
+    func exists(_ s: Scope) -> Bool {
+        switch s {
+        case .feed(let id): subs.feeds[id] != nil
+        case .folder(let id): subs.folder(id) != nil
+        default: true
+        }
+    }
+
+    func title(_ s: Scope) -> String {
+        switch s {
+        case .today: "Today"
+        case .all: "All"
+        case .readLater: "Read later"
+        case .recentlyRead: "Recently read"
+        case .folder(let id): subs.folder(id)?.name ?? ""
+        case .feed(let id): subs.feeds[id]?.name ?? ""
+        }
+    }
+
+    func unreadCount(_ s: Scope) -> Int {
+        switch s {
+        case .feed(let id): unread[id] ?? 0
+        case .folder(let id): (subs.folder(id)?.feedIDs ?? []).reduce(0) { $0 + (unread[$1] ?? 0) }
+        case .all: subs.feeds.keys.reduce(0) { $0 + (unread[$1] ?? 0) }
+        default: 0
+        }
+    }
+
+    func view(_ s: Scope) -> ViewState { views[s.key] ?? ViewState() }
+    var currentScope: Scope? { if case .scope(let s) = page { s } else { nil } }
+    var currentView: ViewState {
+        guard let s = currentScope else { return ViewState(unreadOnly: false) }
+        return view(s)
+    }
+
+    func setView(_ change: (inout ViewState) -> Void) {
+        guard let s = currentScope else { return }
+        var v = view(s)
+        let old = v
+        change(&v)
+        guard v != old else { return }
+        views[s.key] = v
+        let new = v
+        write { try await $0.setViewState(s, new) }
+        resetKeep()
+        if v.layout != old.layout, v.unreadOnly == old.unreadOnly, v.oldestFirst == old.oldestFirst { emit(.list(reset: false)) } else { Task { await reload(reset: true) } }
+        emit(.page)
+    }
+
+    // MARK: 导航
+
+    func go(_ p: Page, record: Bool = true) {
+        guard phase == .ready else { return }
+        if case .scope(let s) = p {
+            guard exists(s) else { return }
+            Settings.lastScope = s.key
+            recentScopes.removeAll { $0 == s }
+            recentScopes.insert(s, at: 0)
+            recentScopes = Array(recentScopes.prefix(8))
+        }
+        closeReader()
+        if record, p != page { back.append(page); forward = [] }
+        page = p
+        keep = []
+        hidden = []
+        staged = nil
+        newCount = 0
+        selected = nil
+        caughtUp = false
+        emit(.page)
+        emit(.newArticles)
+        if p == .search { runSearch() } else { Task { await reload(reset: true) } }
+    }
+
+    /// 移除已读过的文章，但保留正在阅读的一篇，否则 J/K 会失去位置。
+    private func resetKeep() { keep = openID.map { [$0] } ?? [] }
+
+    func goBack() { if let p = back.popLast() { forward.append(page); go(p, record: false) } }
+    func goForward() { if let p = forward.popLast() { back.append(page); go(p, record: false) } }
+
+    /// 侧栏中的顺序：未归类的源在文件夹之后。
+    private var order: [Scope] {
+        [.all] + subs.folders.flatMap { f in [Scope.folder(f.id)] + (f.isExpanded ? f.feedIDs.map(Scope.feed) : []) } + subs.looseFeedIDs.map(Scope.feed)
+    }
+
+    func stepScope(_ d: Int) {
+        let o = order
+        let i = currentScope.flatMap { o.firstIndex(of: $0) } ?? (d > 0 ? -1 : o.count)
+        if o.indices.contains(i + d) { go(.scope(o[i + d])) }
+    }
+
+    /// 读完当前页后建议前往的下一个有未读的源或文件夹。
+    var nextUnread: Scope? {
+        guard let current = currentScope else { return nil }
+        let sameKind: [Scope] = if case .folder = current { subs.folders.map { .folder($0.id) } } else {
+            subs.folders.flatMap { $0.feedIDs.map(Scope.feed) } + subs.looseFeedIDs.map(Scope.feed)
+        }
+        let start = sameKind.firstIndex(of: current).map { $0 + 1 } ?? 0
+        return (Array(sameKind[start...]) + Array(sameKind[..<start])).first { $0 != current && unreadCount($0) > 0 }
+    }
+
+    // MARK: 列表
+
+    func reload(reset: Bool) async {
+        guard let l = library, let s = currentScope else { return }
+        token += 1
+        let mine = token
+        if reset { loading = true }
+        reloading = true
+        do {
+            let result = try await l.reader.snapshot(s, view(s), keep: keep)
+            guard mine == token else { return }
+            reloading = false
+            apply(visible(result), reset: reset)
+        } catch { if mine == token { reloading = false; loading = false; handle(error) } }
+        if mine == token, absorbLater { absorbLater = false; await absorbNew() }
+    }
+
+    private func visible(_ s: Snapshot) -> Snapshot {
+        hidden.isEmpty ? s : Snapshot(entries: s.entries.filter { !hidden.contains($0.id) }, maxID: s.maxID)
+    }
+
+    private func apply(_ s: Snapshot, reset: Bool) {
+        snapshot = s
+        rows = ListRows(s.entries)
+        staged = nil
+        newCount = 0
+        loading = false
+        cache = [:]
+        if !s.entries.isEmpty { caughtUp = false }
+        if let id = selected, openID == nil, rows.index(of: id) == nil { selected = nil }
+        emit(.list(reset: reset))
+        emit(.newArticles)
+    }
+
+    /// 有新文章入库：停在顶部时直接加入，否则只提示，不移动用户正在看的内容。
+    private func absorbNew() async {
+        guard let l = library, let s = currentScope, !s.isChronicle else { return }
+        // 不能打断正在进行的切换，否则列表会停在上一个源。
+        guard !reloading else { absorbLater = true; return }
+        token += 1
+        let mine = token
+        guard let r = try? await l.reader.snapshot(s, view(s), keep: keep), mine == token else { return }
+        let result = visible(r)
+        let added = result.entries.reduce(0) { $0 + ($1.id > snapshot.maxID ? 1 : 0) }
+        if (openID == nil && isAtTop()) || rows.isEmpty {
+            apply(result, reset: false)
+        } else if added > 0 {
+            staged = result
+            newCount = added
+            emit(.newArticles)
+        }
+    }
+
+    func showNew() {
+        guard staged != nil else { return }
+        selected = nil
+        // 重新查询一次，避免用提示出现之后已经过时的结果。
+        Task { await reload(reset: true) }
+    }
+
+    /// 行内容在即将显示时才读取，一次取一批。
+    func row(at index: Int) -> ArticleRow? {
+        guard rows.entries.indices.contains(index) else { return nil }
+        let id = rows.entries[index].id
+        if let r = cache[id] { return r }
+        if cache.count > 2000 { cache = [:] }
+        load(rows.entries[max(0, index - 20)..<min(rows.entries.count, index + 60)].map(\.id))
+        return cache[id]
+    }
+
+    func article(_ id: Int64) -> ArticleRow? {
+        if cache[id] == nil { load([id]) }
+        return cache[id]
+    }
+
+    private func load(_ ids: [Int64]) {
+        guard let db = mainDB else { return }
+        do {
+            for (id, var r) in try Queries.rows(db, ids.filter { cache[$0] == nil }) {
+                if let v = pendingRead[id] { r.isRead = v }
+                if let v = pendingSaved[id] { r.isSaved = v }
+                cache[id] = r
+            }
+        } catch { handle(error) }
+    }
+
+    func feedName(_ id: Int64) -> String {
+        if let f = subs.feeds[id] { return f.name }
+        // 已取消关注、但仍有收藏文章的源。
+        return (try? mainDB?.one("SELECT coalesce(custom_title,title) FROM feed WHERE id=?", id) { $0.text(0) }) ?? ""
+    }
+
+    // MARK: 搜索
+
+    func runSearch() {
+        guard page == .search, let l = library else { return }
+        token += 1
+        reloading = false
+        let mine = token, q = search
+        loading = true
+        Task {
+            try? await Task.sleep(for: .milliseconds(120))
+            guard mine == token else { return }
+            do {
+                let r = try await l.searcher.search(q)
+                guard mine == token else { return }
+                searchTerms = r.terms
+                searchTruncated = r.truncated
+                selected = nil
+                apply(Snapshot(entries: r.entries, maxID: .max), reset: true)
+            } catch { if mine == token { loading = false; handle(error) } }
+        }
+    }
+
+    func snippet(_ id: Int64) async -> String? {
+        guard page == .search, !searchTerms.isEmpty else { return nil }
+        return try? await library?.searcher.snippet(id, terms: searchTerms)
+    }
+
+    // MARK: 选择与阅读
+
+    func select(_ id: Int64?) { selected = id; emit(.selection) }
+
+    func step(_ d: Int, open: Bool, repeating: Bool = false) {
+        guard !rows.isEmpty else { return }
+        let i = (openID ?? selected).flatMap { rows.index(of: $0) }
+        let next = i.map { $0 + d } ?? (d > 0 ? 0 : rows.entries.count - 1)
+        guard rows.entries.indices.contains(next) else {
+            if !repeating, openID != nil { NSSound.beep() }
+            return
+        }
+        let id = rows.entries[next].id
+        guard open else { select(id); return }
+        skimTask?.cancel()
+        guard repeating else { self.open(id); return }
+        // 按住不放时只移动选中项，停下来才加载正文并标为已读。
+        selected = id
+        if openID != nil { openID = id; skimming = true }
+        emit(.selection)
+        skimTask = Task {
+            try? await Task.sleep(for: .milliseconds(200))
+            if !Task.isCancelled { self.open(id) }
+        }
+    }
+
+    func open(_ id: Int64) {
+        guard let a = article(id) else { return }
+        skimTask?.cancel()
+        skimming = false
+        selected = id
+        openID = id
+        apply(read: true, to: [id], history: true)
+        if !a.isRead { countChanged(a.feedID, -1) }
+        emit(.selection)
+        emit(.reader)
+    }
+
+    func closeReader() {
+        guard openID != nil else { return }
+        skimTask?.cancel()
+        skimming = false
+        openID = nil
+        emit(.reader)
+        if newCount > 0 { emit(.newArticles) }
+    }
+
+    func toggleOpen() { if openID != nil { closeReader() } else if let id = selected ?? rows.entries.first?.id { open(id) } }
+
+    func content(_ id: Int64) async -> ArticleContent? {
+        do { return try await library?.reader.content(id) } catch { handle(error); return nil }
+    }
+
+    /// 下一篇的编号，用于提前准备正文。
+    var following: Int64? {
+        guard let i = openID.flatMap({ rows.index(of: $0) }), rows.entries.indices.contains(i + 1) else { return nil }
+        return rows.entries[i + 1].id
+    }
+
+    // MARK: 已读与收藏
+
+    private func apply(read: Bool, to ids: [Int64], history: Bool) {
+        for id in ids {
+            pendingRead[id] = read
+            cache[id]?.isRead = read
+            if read { keep.insert(id) }
+        }
+        let set = Set(ids)
+        write({ try await $0.setRead(ids, read, history: history) }) { [self] in
+            for id in ids where pendingRead[id] == read { pendingRead[id] = nil }
+            scheduleCounts()
+        }
+        emit(.rows(set))
+    }
+
+    private func countChanged(_ feed: Int64, _ d: Int) {
+        guard subs.feeds[feed] != nil else { return }
+        unread[feed] = max(0, (unread[feed] ?? 0) + d)
+        emit(.counts)
+    }
+
+    @ObservationIgnored private var countTask: Task<Void, Never>?
+    private func scheduleCounts() {
+        countTask?.cancel()
+        countTask = Task {
+            try? await Task.sleep(for: .milliseconds(250))
+            guard !Task.isCancelled, pendingRead.isEmpty else { return }
+            await reloadCounts()
+        }
+    }
+
+    private func reloadCounts() async {
+        guard let l = library, let u = try? await l.reader.unreadCounts(), u != unread else { return }
+        unread = u
+        emit(.counts)
+    }
+
+    var target: Int64? { openID ?? selected }
+
+    func toggleRead(_ id: Int64? = nil) {
+        guard let id = id ?? target, let a = article(id) else { return }
+        apply(read: !a.isRead, to: [id], history: true)
+        countChanged(a.feedID, a.isRead ? 1 : -1)
+        if openID == id { emit(.reader) }
+    }
+
+    func toggleSaved(_ id: Int64? = nil) {
+        guard let id = id ?? target, let a = article(id) else { return }
+        let on = !a.isSaved
+        pendingSaved[id] = on
+        cache[id]?.isSaved = on
+        write({ try await $0.setSaved(id, on) }) { [self] in if pendingSaved[id] == on { pendingSaved[id] = nil } }
+        emit(.rows([id]))
+        if openID == id { emit(.reader) }
+        show(Toast(text: on ? "Saved to Read later" : "Removed from Read later"))
+    }
+
+    /// 标为已读并从列表移除。
+    func hide(_ id: Int64? = nil) {
+        guard let id = id ?? target, let a = article(id), let i = rows.index(of: id) else { return }
+        let wasRead = a.isRead
+        if openID == id { closeReader() }
+        apply(read: true, to: [id], history: true)
+        if !wasRead { countChanged(a.feedID, -1) }
+        keep.remove(id)
+        hidden.insert(id)
+        let entry = rows.entries[i], shown = page
+        var list = rows.entries
+        list.remove(at: i)
+        rows = ListRows(list)
+        selected = list.isEmpty ? nil : list[min(i, list.count - 1)].id
+        emit(.list(reset: false))
+        undo.registerUndo(withTarget: self) { m in
+            MainActor.assumeIsolated {
+                if !wasRead { m.apply(read: false, to: [id], history: false); m.countChanged(a.feedID, 1) }
+                m.show(Toast(text: "Article restored"))
+                // 已经换到别的页面时只恢复状态，不把文章插进不相干的列表。
+                guard m.page == shown else { return }
+                m.hidden.remove(id)
+                m.keep.insert(id)
+                var list = m.rows.entries
+                if m.rows.index(of: id) == nil { list.insert(entry, at: min(i, list.count)) }
+                m.rows = ListRows(list)
+                m.selected = id
+                m.emit(.list(reset: false))
+            }
+        }
+        undo.setActionName("Hide Article")
+        show(Toast(text: "Article hidden", undo: true))
+    }
+
+    /// - Parameter olderThan: 只标记早于这么多天的文章。
+    func markAllRead(_ scope: Scope? = nil, olderThan days: Int? = nil) {
+        // Read later 和 Recently read 不提供全部标为已读。
+        guard let s = scope ?? currentScope, !s.isChronicle, let store = library?.store else { return }
+        let current = s == currentScope
+        // 右键菜单操作其他源时，以操作的时刻为界。
+        let limit = current ? snapshot.maxID : Int64.max
+        let before = days.map { Date().timestamp - Timestamp($0) * Tuning.day }
+        Task {
+            do {
+                let ids = try await store.markAllRead(s, upTo: limit, olderThan: before)
+                guard !ids.isEmpty else { show(Toast(text: "No unread articles to mark")); return }
+                resetKeep()
+                registerMarkUndo(ids)
+                show(Toast(text: "Marked \(ids.count.formatted()) article\(ids.count == 1 ? "" : "s") as read", undo: true))
+                caughtUp = current && days == nil
+                await reloadCounts()
+                await reload(reset: current)
+            } catch { handle(error) }
+        }
+    }
+
+    private func registerMarkUndo(_ ids: [Int64]) {
+        undo.registerUndo(withTarget: self) { m in
+            MainActor.assumeIsolated {
+                m.write({ try await $0.setRead(ids, false, history: false) }) {
+                    m.caughtUp = false
+                    m.show(Toast(text: "\(ids.count.formatted()) article\(ids.count == 1 ? "" : "s") marked as unread"))
+                    Task { await m.reloadCounts(); await m.reload(reset: true) }
+                }
+            }
+        }
+        undo.setActionName("Mark All as Read")
+    }
+
+    // MARK: 刷新
+
+    func refresh(_ ids: [Int64]? = nil) {
+        guard let c = coordinator else { return }
+        let all = ids ?? Array(subs.feeds.keys)
+        run { await c.refresh(all) } report: { [self] s in
+            if s.offline { show(Toast(text: "Couldn't connect. Check your network or proxy.")) }
+        }
+    }
+
+    func refreshCurrent() {
+        resetKeep()
+        hidden = []
+        switch page {
+        case .scope(.feed(let id)): refresh([id])
+        case .scope(.folder(let id)): refresh(subs.folder(id)?.feedIDs ?? [])
+        case .search: runSearch(); return
+        default: refresh()
+        }
+        // 刷新同时移除已读过的文章。
+        Task { await reload(reset: false) }
+    }
+
+    /// 应用自行发起的刷新；设置为手动时不做任何事。
+    func autoRefresh() async { if Settings.refreshMinutes > 0 { await refreshDue() } }
+
+    func refreshDue() async {
+        guard let c = coordinator, await c.isDue() else { return }
+        await perform { await c.refreshDue() }
+    }
+
+    func cancelRefresh() { Task { await coordinator?.cancel() } }
+
+    private func run(_ body: @escaping () async -> RefreshSummary, report: @escaping (RefreshSummary) -> Void) {
+        Task { report(await perform(body)) }
+    }
+
+    @discardableResult
+    private func perform(_ body: () async -> RefreshSummary) async -> RefreshSummary {
+        // 整个过程声明为活动状态，窗口关闭时系统不会降低其速度；不阻止系统睡眠。
+        let activity = ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep, reason: "Refreshing feeds")
+        defer { ProcessInfo.processInfo.endActivity(activity) }
+        let s = await body()
+        guard let l = library else { return s }
+        do { try await l.store.maintain(now: Date().timestamp, autoRead: Settings.autoReadOld) } catch { handle(error) }
+        await refreshed()
+        await findIcons()
+        await l.images.trim()
+        return s
+    }
+
+    private func progressed(_ p: RefreshProgress) {
+        progress = p
+        emit(.progress)
+        // 抓取期间最多每秒更新一次界面。
+        guard p.running, reloadTask == nil else { return }
+        reloadTask = Task {
+            try? await Task.sleep(for: .seconds(1))
+            reloadTask = nil
+            if !Task.isCancelled { await refreshed() }
+        }
+    }
+
+    private func refreshed() async {
+        await reloadSubscriptions()
+        await reloadCounts()
+        await absorbNew()
+    }
+
+    func reloadSubscriptions() async {
+        guard let l = library, let s = try? await l.reader.subscriptions() else { return }
+        subs = s
+        index = FeedIndex(s)
+        if case .scope(let c) = page, !exists(c) { go(.scope(.all), record: false) }
+        emit(.subscriptions)
+    }
+
+    // MARK: 图标与缩略图
+
+    func icon(_ id: Int64) -> NSImage? {
+        if let i = icons.object(forKey: id as NSNumber) { return i }
+        guard let url = subs.feeds[id]?.iconURL?.nonEmpty, let images = library?.images, iconTasks.insert(id).inserted else { return nil }
+        Task {
+            let image = await images.image([url], .icon)
+            iconTasks.remove(id)
+            if let image {
+                icons.setObject(NSImage(cgImage: image, size: NSSize(width: 18, height: 18)), forKey: id as NSNumber)
+                emit(.counts)
+            }
+        }
+        return nil
+    }
+
+    private func findIcons() async {
+        guard let l = library else { return }
+        let missing = subs.feeds.values.filter { $0.iconURL == nil && $0.lastSuccessAt != nil && (iconRetry[$0.id] ?? .distantPast) < Date() }
+        guard !missing.isEmpty else { return }
+        var unreachable: [Int64] = []
+        await withTaskGroup(of: Int64?.self) { group in
+            var it = missing.makeIterator()
+            func next() {
+                guard let f = it.next() else { return }
+                group.addTask {
+                    do {
+                        let url = try await l.images.findIcon(feedURL: f.url, siteURL: f.siteURL, imageURL: f.imageURL)
+                        try await l.store.setIcon(f.id, url ?? "")
+                        return nil
+                    } catch { return f.id }
+                }
+            }
+            for _ in 0..<4 { next() }
+            for await failed in group {
+                if let failed { unreachable.append(failed) }
+                if library === l { next() }
+            }
+        }
+        // 网站暂时连不上：几小时后再找，不记为“没有图标”。
+        for id in unreachable { iconRetry[id] = Date(timeIntervalSinceNow: 6 * 3600) }
+        if library === l { await reloadSubscriptions() }
+    }
+
+    func thumbnail(_ row: ArticleRow) async -> CGImage? {
+        guard !row.thumbs.isEmpty, let images = library?.images else { return nil }
+        let key = row.thumbs.joined() as NSString
+        if let b = thumbs.object(forKey: key) { return b.image }
+        guard let i = await images.image(row.thumbs, .thumbnail(width: Int(Theme.thumb.width) * 2, height: Int(Theme.thumb.height) * 2)) else { return nil }
+        thumbs.setObject(CGImageBox(i), forKey: key, cost: i.bytesPerRow * i.height)
+        return i
+    }
+
+    func cachedThumbnail(_ row: ArticleRow) -> CGImage? { thumbs.object(forKey: row.thumbs.joined() as NSString)?.image }
+
+    /// 窗口关闭后释放界面占用的内存；列表位置保留。
+    func releaseMemory() {
+        thumbs.removeAllObjects()
+        cache = [:]
+        malloc_zone_pressure_relief(nil, 0)
+    }
+
+    // MARK: 提示
+
+    func show(_ t: Toast) {
+        toast = t
+        emit(.toast)
+        toastTask?.cancel()
+        toastTask = Task {
+            try? await Task.sleep(for: .seconds(t.undo ? 8 : 3))
+            if !Task.isCancelled { dismissToast() }
+        }
+    }
+
+    func dismissToast() { toast = nil; emit(.toast) }
+
+    // MARK: 订阅管理
+
+    /// 执行一次订阅改动，然后刷新侧栏。
+    func edit(_ body: @escaping @Sendable (Store) async throws -> Void, then: (@MainActor () -> Void)? = nil) {
+        guard let store = library?.store else { return }
+        Task {
+            do { try await body(store) } catch { handle(error) }
+            await reloadSubscriptions()
+            await reloadCounts()
+            then?()
+        }
+    }
+
+    func follow(_ f: DiscoveredFeed, folder: Int64?) async -> Store.FollowResult? {
+        guard let l = library else { return nil }
+        do {
+            let r = try await l.store.follow(url: f.url, title: f.title, siteURL: f.siteURL, folderID: folder)
+            if case .added(let id) = r {
+                // 新关注的源先显示全部文章，避免看起来是空的。
+                let v = ViewState(unreadOnly: false)
+                views[Scope.feed(id).key] = v
+                try await l.store.setViewState(.feed(id), v)
+            }
+            await reloadSubscriptions()
+            refresh([r.id])
+            return r
+        } catch { handle(error); return nil }
+    }
+
+    func importOPML(_ o: OPMLResult) async -> Store.ImportResult? {
+        guard let l = library else { return nil }
+        do {
+            let r = try await l.store.importOPML(o)
+            await reloadSubscriptions()
+            go(.scope(.all))
+            Task { await refreshDue() }
+            return r
+        } catch { handle(error); return nil }
+    }
+
+    func unfollow(_ ids: [Int64]) {
+        let names = ids.compactMap { subs.feeds[$0]?.name }
+        edit({ try await $0.unfollow(ids) }) { [self] in
+            undo.registerUndo(withTarget: self) { m in
+                MainActor.assumeIsolated { m.edit({ try await $0.undoUnfollow(ids) }) { m.show(Toast(text: "Following again")); Task { await m.reload(reset: false) } } }
+            }
+            undo.setActionName("Unfollow")
+            show(Toast(text: names.count == 1 ? "Unfollowed \(names[0])" : "Unfollowed \(names.count) sources", undo: true))
+            Task { await reload(reset: false) }
+        }
+    }
+
+    func toggleFavorite(_ s: Scope) {
+        let on = !isFavorite(s)
+        edit({ try await $0.setFavorite(s, on) }) { [self] in emit(.page) }
+    }
+
+    func isFavorite(_ s: Scope) -> Bool {
+        switch s {
+        case .feed(let id): subs.feeds[id]?.isFavorite ?? false
+        case .folder(let id): subs.folder(id)?.isFavorite ?? false
+        default: false
+        }
+    }
+
+    func setExpanded(_ id: Int64, _ on: Bool) {
+        guard let i = subs.folders.firstIndex(where: { $0.id == id }) else { return }
+        subs.folders[i].isExpanded = on
+        emit(.subscriptions)
+        write { try await $0.setExpanded(id, on) }
+    }
+
+    func applyInterval() {
+        let c = coordinator, i = Settings.interval
+        Task { await c?.setInterval(i) }
+    }
+
+    /// 日期变化后更新分组标题和相对时间。
+    func dayChanged() { rows = ListRows(rows.entries); emit(.list(reset: false)) }
+}
+
+final class CGImageBox: Sendable {
+    let image: CGImage
+    init(_ i: CGImage) { image = i }
+}

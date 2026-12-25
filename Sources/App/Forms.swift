@@ -1,0 +1,311 @@
+import SwiftUI
+
+private let accent = Color(nsColor: Theme.accent)
+
+private struct CloseSheetKey: EnvironmentKey { static let defaultValue: @MainActor () -> Void = {} }
+extension EnvironmentValues {
+    var closeSheet: @MainActor () -> Void { get { self[CloseSheetKey.self] } set { self[CloseSheetKey.self] = newValue } }
+}
+
+/// 所有弹窗共用的外框。
+struct SheetFrame<Content: View, Footer: View>: View {
+    let title: String
+    var width: CGFloat = 480
+    @ViewBuilder var content: Content
+    @ViewBuilder var footer: Footer
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(title).font(.title2.weight(.semibold))
+            content
+            HStack { footer }
+        }
+        .padding(20)
+        .frame(width: width)
+        .tint(accent)
+    }
+}
+
+// MARK: 关注新源
+
+@MainActor
+struct FollowView: View {
+    let model: AppModel
+    @State var address: String
+    @State private var found: [DiscoveredFeed] = []
+    @State private var error: String?
+    @State private var searching = false
+    @State private var folder: Int64 = 0
+    @State private var newFolder = ""
+    @State private var task: Task<Void, Never>?
+    @FocusState private var focused: Bool
+    @Environment(\.closeSheet) private var dismiss
+
+    var body: some View {
+        SheetFrame(title: "Follow Sources", width: 540) {
+            HStack {
+                TextField("Paste a website or feed URL", text: $address).textFieldStyle(.roundedBorder).focused($focused).onSubmit(find)
+                Button("Find", action: find).disabled(address.trimmed.isEmpty || searching)
+            }
+            if searching { HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Looking for feeds…").foregroundStyle(.secondary) } }
+            if let error {
+                HStack(alignment: .firstTextBaseline) {
+                    Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange)
+                    Text(error).fixedSize(horizontal: false, vertical: true)
+                    Spacer()
+                    Button("Try Again", action: find)
+                }
+            }
+            if !found.isEmpty {
+                HStack {
+                    Picker("Folder", selection: $folder) {
+                        Text("None").tag(Int64(0))
+                        ForEach(model.subs.folders) { Text($0.name).tag($0.id) }
+                        Divider()
+                        Text("New Folder…").tag(Int64(-1))
+                    }.frame(maxWidth: 260)
+                    if folder == -1 { TextField("Folder name", text: $newFolder).textFieldStyle(.roundedBorder) }
+                }
+                let list = VStack(spacing: 10) { ForEach(found, content: row) }
+                if found.count <= 2 { list } else { ScrollView { list }.frame(height: 320) }
+            }
+        } footer: {
+            Spacer()
+            Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
+        }
+        .onAppear {
+            focused = true
+            // 剪贴板中是网址时预填，但不自动请求。
+            if address.isEmpty, let s = NSPasteboard.general.string(forType: .string)?.trimmed, s.count < 500, FeedParser.isHTTP(s) { address = s }
+        }
+        .onDisappear { task?.cancel() }
+    }
+
+    private func existing(_ f: DiscoveredFeed) -> Feed? { model.subs.feeds.values.first { FeedURL.key($0.url) == FeedURL.key(f.url) } }
+
+    private func row(_ f: DiscoveredFeed) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(f.title).font(.headline).lineLimit(1)
+                Spacer()
+                if let e = existing(f) {
+                    Text("Following").foregroundStyle(.secondary)
+                    Button("Open") { dismiss(); model.go(.scope(.feed(e.id))) }
+                } else {
+                    Button("Follow") { follow(f) }.buttonStyle(.borderedProminent).disabled(folder == -1 && newFolder.trimmed.isEmpty)
+                }
+            }
+            Text(f.url).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+            ForEach(Array(f.latest.enumerated()), id: \.offset) { Text("• \($0.element)").font(.callout).foregroundStyle(.secondary).lineLimit(1) }
+        }
+        .padding(12)
+        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 8))
+    }
+
+    private func find() {
+        guard !address.trimmed.isEmpty else { return }
+        task?.cancel()
+        error = nil
+        found = []
+        searching = true
+        task = Task {
+            do { found = try await FeedDiscovery(http: model.http).find(address) } catch { if !Task.isCancelled { self.error = error.localizedDescription } }
+            if !Task.isCancelled { searching = false }
+        }
+    }
+
+    private func follow(_ f: DiscoveredFeed) {
+        Task {
+            var target: Int64? = folder > 0 ? folder : nil
+            if folder == -1, let id = try? await model.library?.store.folder(named: newFolder.trimmed) { target = id }
+            guard let r = await model.follow(f, folder: target) else { return }
+            if let target { folder = target }
+            if found.count == 1 { dismiss(); model.go(.scope(.feed(r.id))) }
+        }
+    }
+}
+
+// MARK: 导入
+
+@MainActor
+struct ImportView: View {
+    let model: AppModel
+    let opml: OPMLResult
+    @Environment(\.closeSheet) private var dismiss
+    @State private var working = false
+
+    private var existing: Int {
+        let keys = Set(model.subs.feeds.values.map { FeedURL.key($0.url) })
+        return opml.feeds.filter { keys.contains(FeedURL.key($0.url)) }.count
+    }
+
+    var body: some View {
+        let new = opml.feeds.count - existing
+        SheetFrame(title: "Import Subscriptions") {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("\(opml.feeds.count) sources in \(opml.folderNames.count) folders")
+                if existing > 0 { Text("\(existing) already followed. These stay unchanged.").foregroundStyle(.secondary) }
+                if !opml.invalid.isEmpty { Text("\(opml.invalid.count) skipped because the address isn't valid: \(opml.invalid.prefix(5).joined(separator: ", "))").foregroundStyle(.secondary) }
+            }
+            Text("Articles from the last 7 days are added as unread and older ones as read. An OPML file doesn't contain read state, saved articles or history.")
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        } footer: {
+            Spacer()
+            Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+            Button("Import \(new) Source\(new == 1 ? "" : "s")") {
+                working = true
+                Task { _ = await model.importOPML(opml); dismiss() }
+            }.keyboardShortcut(.defaultAction).disabled(new == 0 || working)
+        }
+    }
+}
+
+// MARK: 整理
+
+@MainActor
+struct OrganizeView: View {
+    let model: AppModel
+    let actions: Actions
+    @State private var query = ""
+    @State private var errorsOnly = false
+    @State private var selection: Set<Int64> = []
+    @Environment(\.closeSheet) private var dismiss
+
+    private var feeds: [Feed] {
+        let list = query.trimmed.isEmpty ? model.subs.feeds.values.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+            : model.index.matchingFeeds(query).compactMap { model.subs.feeds[$0] }
+        return errorsOnly ? list.filter { $0.lastError != nil } : list
+    }
+
+    var body: some View {
+        SheetFrame(title: "Organize Sources", width: 760) {
+            HStack {
+                TextField("Filter", text: $query).textFieldStyle(.roundedBorder).frame(width: 240)
+                Toggle("With errors", isOn: $errorsOnly)
+                Spacer()
+                Text("\(feeds.count) of \(model.subs.feeds.count)").foregroundStyle(.secondary)
+            }
+            Table(feeds, selection: $selection) {
+                TableColumn("Name") { Text($0.name).lineLimit(1).help($0.url) }.width(min: 180, ideal: 230)
+                TableColumn("Folders") { f in Text(model.subs.folders(of: f.id).map(\.name).joined(separator: ", ")).foregroundStyle(.secondary) }.width(min: 90, ideal: 120)
+                TableColumn("Updated") { Text($0.lastSuccessAt.map { TimeText.relative($0) } ?? "Never").foregroundStyle(.secondary) }.width(70)
+                TableColumn("Status") { f in Text(f.lastError ?? "OK").foregroundStyle(f.lastError == nil ? .secondary : Color.orange).lineLimit(1).help(f.lastError ?? "") }
+            }.frame(height: 380)
+        } footer: {
+            Menu("Move to Folder") {
+                ForEach(model.subs.folders) { f in Button(f.name) { move([f.id]) } }
+                Divider()
+                Button("No Folder") { move([]) }
+            }.frame(width: 150).disabled(selection.isEmpty)
+            Button("Refresh") { model.refresh(Array(selection)) }.disabled(selection.isEmpty)
+            Button("Unfollow", role: .destructive) { model.unfollow(Array(selection)); selection = [] }.disabled(selection.isEmpty)
+            Spacer()
+            Button("Import OPML…") { dismiss(); DispatchQueue.main.async { actions.importOPML() } }
+            Button("Export OPML…") { dismiss(); DispatchQueue.main.async { actions.exportOPML() } }
+            Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
+        }
+    }
+
+    private func move(_ folders: [Int64]) {
+        let ids = selection
+        model.edit { store in for id in ids { try await store.setFolders(id, folders) } }
+    }
+}
+
+// MARK: 快捷键总览
+
+@MainActor
+struct ShortcutsView: View {
+    @Environment(\.closeSheet) private var dismiss
+    private static let groups: [(String, [(String, String)])] = [
+        ("Reading", [("J / K", "Next / previous article"), ("N / P", "Select next / previous"), ("O or Return", "Open or close"), ("Space / ⇧Space", "Page down / up"),
+                     ("V", "Open in browser"), ("B", "Open in background"), ("Esc", "Close")]),
+        ("Articles", [("M", "Mark as read or unread"), ("X", "Mark as read and hide"), ("S", "Read later"), ("⇧A", "Mark all as read"), ("⌘Z", "Undo")]),
+        ("Navigation", [("⇧J / ⇧K", "Next / previous source"), ("⌘K", "Go to…"), ("⌥⌘F", "Filter feeds"), ("/", "Search articles"), ("G then T, A, L, R", "Today, All, Read later, Recently read"),
+                        ("G then O, P", "Organize, Settings"), ("[", "Show or hide sidebar"), ("⌘[ / ⌘]", "Back / forward")]),
+        ("Other", [("R", "Refresh this page"), ("⌘R", "Refresh all"), ("⌘N", "Follow sources"), ("⌘1 / ⌘2", "Title Only / Magazine"), ("⌘+ / ⌘− / ⌘0", "Text size"), ("?", "This list")]),
+    ]
+
+    var body: some View {
+        SheetFrame(title: "Keyboard Shortcuts", width: 720) {
+            LazyVGrid(columns: [GridItem(.flexible(), alignment: .topLeading), GridItem(.flexible(), alignment: .topLeading)], alignment: .leading, spacing: 18) {
+                ForEach(Self.groups, id: \.0) { g in
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(g.0).font(.headline)
+                        ForEach(g.1, id: \.0) { k in
+                            HStack(alignment: .firstTextBaseline) {
+                                Text(k.0).font(.callout.monospaced()).frame(width: 140, alignment: .leading)
+                                Text(k.1).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+            }
+        } footer: { Spacer(); Button("Done") { dismiss() }.keyboardShortcut(.defaultAction) }
+    }
+}
+
+// MARK: 设置
+
+@MainActor
+struct SettingsView: View {
+    let model: AppModel
+    let actions: Actions
+    @State private var minutes = Settings.refreshMinutes
+    @State private var autoRead = Settings.autoReadOld
+    @State private var serif = Settings.serif
+    @State private var size = Settings.fontSize
+    @State private var usage: (data: Int64, cache: Int64)?
+
+    var body: some View {
+        TabView {
+            Form {
+                Picker("Refresh:", selection: $minutes) {
+                    Text("Every 15 minutes").tag(15); Text("Every 30 minutes").tag(30); Text("Every hour").tag(60); Text("Manually").tag(0)
+                }
+                Toggle("Mark unread articles as read after 30 days", isOn: $autoRead)
+                Divider()
+                Picker("Article font:", selection: $serif) { Text("Serif").tag(true); Text("Sans-serif").tag(false) }
+                Stepper("Text size: \(size)", value: $size, in: 13...24)
+            }
+            .padding(24)
+            .frame(maxHeight: .infinity, alignment: .top)
+            .tabItem { Label("General", systemImage: "gearshape") }
+            storage.padding(24).tabItem { Label("Storage", systemImage: "externaldrive") }
+        }
+        .frame(width: 540, height: 280)
+        .tint(accent)
+        .onChange(of: minutes) { Settings.refreshMinutes = minutes; model.applyInterval(); NotificationCenter.default.post(name: .refreshIntervalChanged, object: nil) }
+        .onChange(of: autoRead) { Settings.autoReadOld = autoRead }
+        .onChange(of: serif) { Settings.serif = serif; actions.window?.reader.rerender() }
+        .onChange(of: size) { Settings.fontSize = size; actions.window?.reader.rerender() }
+    }
+
+    private func bytes(_ n: Int64) -> String { ByteCountFormatter.string(fromByteCount: n, countStyle: .file) }
+
+    private var storage: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Library location").font(.headline)
+            if let root = model.library?.root {
+                Text(root.path).textSelection(.enabled).lineLimit(3).fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 16) {
+                    Text("Data: \(usage.map { bytes($0.data) } ?? "…")")
+                    Text("Cache: \(usage.map { bytes($0.cache) } ?? "…")")
+                    Button("Clear Cache") { Task { await model.clearCache(); usage = await model.storageUsage() } }.controlSize(.small)
+                }.foregroundStyle(.secondary)
+            } else { Text(model.phase == .moving ? "Moving the library…" : "The library isn't available.").foregroundStyle(.secondary) }
+            HStack {
+                Button("Change…") { actions.chooseLocation() }
+                Button("Show in Finder") { if let u = model.library?.root { NSWorkspace.shared.activateFileViewerSelecting([u]) } }.disabled(model.library == nil)
+                Button("Move Back to Default") { actions.moveToDefault() }.disabled(model.library == nil || model.library?.root.path == model.location.defaultRoot.path)
+            }.disabled(model.phase == .moving)
+            Text("Articles, read state, images and icons are all stored here. If you choose an external drive, keep it connected while MoleFeed is running.")
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Spacer()
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .task(id: model.phase) { usage = await model.storageUsage() }
+    }
+}
+
+extension Notification.Name { static let refreshIntervalChanged = Notification.Name("RefreshIntervalChanged") }
