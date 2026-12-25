@@ -32,6 +32,7 @@ struct SheetFrame<Content: View, Footer: View>: View {
 struct FollowView: View {
     let model: AppModel
     @State var address: String
+    @AppStorage("SearchFeedDirectory") private var useDirectory = true
     @State private var found: [DiscoveredFeed] = []
     @State private var error: String?
     @State private var searching = false
@@ -47,6 +48,8 @@ struct FollowView: View {
                 TextField("Paste a website or feed URL", text: $address).textFieldStyle(.roundedBorder).focused($focused).onSubmit(find)
                 Button("Find", action: find).disabled(address.trimmed.isEmpty || searching)
             }
+            Toggle("If needed, search Feedly using only the site’s hostname", isOn: $useDirectory)
+                .toggleStyle(.checkbox).font(.callout).disabled(searching)
             if searching { HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Looking for feeds…").foregroundStyle(.secondary) } }
             if let error {
                 HStack(alignment: .firstTextBaseline) {
@@ -78,6 +81,12 @@ struct FollowView: View {
             // Prefill the field with a URL from the clipboard, but wait for the user before sending a request.
             if address.isEmpty, let s = NSPasteboard.general.string(forType: .string)?.trimmed, s.count < 500, FeedParser.isHTTP(s) { address = s }
         }
+        .onChange(of: address) {
+            task?.cancel()
+            searching = false
+            found = []
+            error = nil
+        }
         .onDisappear { task?.cancel() }
     }
 
@@ -87,6 +96,7 @@ struct FollowView: View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .firstTextBaseline) {
                 Text(f.title).font(.headline).lineLimit(1)
+                if f.foundViaDirectory { Text("Found via Feedly").font(.caption).foregroundStyle(.secondary) }
                 Spacer()
                 if let e = existing(f) {
                     Text("Following").foregroundStyle(.secondary)
@@ -108,8 +118,11 @@ struct FollowView: View {
         error = nil
         found = []
         searching = true
-        task = Task {
-            do { found = try await FeedDiscovery(http: model.http).find(address) } catch { if !Task.isCancelled { self.error = error.localizedDescription } }
+        task = Task { [address, useDirectory] in
+            do {
+                let results = try await FeedDiscovery(http: model.http).find(address, useDirectory: useDirectory)
+                if !Task.isCancelled { found = results }
+            } catch { if !Task.isCancelled { self.error = error.localizedDescription } }
             if !Task.isCancelled { searching = false }
         }
     }

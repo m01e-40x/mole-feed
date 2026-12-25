@@ -91,6 +91,41 @@ func networkChecks() async {
     }
 
     await section("Discovery") {
+        let page = URL(string: "https://blog.example/topics/news")!
+        let buttons = """
+        <base href="/updates/">
+        <a href="https://publisher.example/x/123#latest">News <span>RSS feed</span></a>
+        <a href="https://publisher.example/x/123" title="RSS">Another button</a>
+        <a href="opaque?id=5&amp;lang=en" aria-label="Subscribe via Atom"></a>
+        <a href="other"><img alt="RSS" src="/icon.svg"></a>
+        <a href="/api"><span class="icon-rss"></span></a>
+        <a href="feed.json">Updates</a>
+        """
+        equal(FeedDiscovery.links(buttons, base: page),
+              ["https://publisher.example/x/123", "https://blog.example/updates/opaque?id=5&lang=en",
+               "https://blog.example/updates/other", "https://blog.example/api", "https://blog.example/updates/feed.json"],
+              "external RSS buttons, accessible labels, relative URLs and fragment deduplication")
+        let unrelated = """
+        <a href="https://other.example/feed">Social updates</a>
+        <a href="https://other.example/email">Subscribe</a>
+        <a href="/about">About our Atomics project</a>
+        <a href="javascript:void(0)">RSS</a><a href="#top">RSS</a>
+        <a href="http://localhost:4000/feed">RSS</a><a href="http://127.0.0.1/feed">RSS</a>
+        <a href="https://person:password@private.example/x">RSS</a>
+        """
+        equal(FeedDiscovery.links(unrelated, base: page), [], "ignore unrelated and unsafe links")
+        let formats = """
+        <a href="/posts?format=rss">Updates</a>
+        <a href="https://cdn.example/news/atom.xml">Updates</a>
+        <a href="/posts?format=html">Web version</a>
+        """
+        equal(FeedDiscovery.links(formats, base: page),
+              ["https://blog.example/posts?format=rss", "https://cdn.example/news/atom.xml"],
+              "feed format parameters and external feed filenames")
+        let many = (1...12).map { "<a href='/\($0)'>RSS</a>" }.joined()
+        let limited = FeedDiscovery.links(many + "<link type='application/atom+xml' href='/preferred'>", base: page)
+        equal(limited.count, 6, "cap advertised probes")
+        equal(limited.first, "https://blog.example/preferred", "prefer typed declarations even after many anchors")
         let server = try LoopbackServer()
         await server.start { r in
             switch r.path {
@@ -99,12 +134,40 @@ func networkChecks() async {
             case "/latest": .init(status: 302, headers: ["Location": "/main"])
             case "/old": .init(status: 301, headers: ["Location": "/main"])
             case "/plain": .init(body: Data("<html><body>nothing</body></html>".utf8))
+            case "/bare", "/bare/", "/bare/index.html?q=1":
+                .init(body: Data("<html><link type='application/rss+xml' href='/broken'></html>".utf8))
+            case "/buttons":
+                .init(body: Data("""
+                    <link type='application/rss+xml' href='/broken'>
+                    <a href='/main'>RSS</a><a href='/main#rss'>RSS</a>
+                    <a href='/fake'>RSS</a>
+                    """.utf8))
+            case "/fake": .init(body: Data("<html><body>Not a feed</body></html>".utf8))
+            case "/header":
+                .init(headers: ["Link": #"</style>; rel=preload; as=style, </main>; rel=alternate; type="application/rss+xml""#],
+                      body: Data("<html><base href='/unused/'></html>".utf8))
+            case "/stale": .init(body: Data("<a href='/stale/feed'>RSS</a>".utf8))
+            case "/stale/feed": .init(status: 404)
             case "/private": .init(status: 403)
             default: .init(status: 404)
             }
         }
         defer { server.stop() }
         let d = FeedDiscovery(http: HTTPClient())
+        defer { d.http.shutdown() }
+        for path in ["/bare", "/bare/", "/bare/index.html?q=1"] {
+            server.reset()
+            equal(try await d.find(server.url(path)).map(\.url), [server.url("/bare/feed")], "directory before root for \(path)")
+            check(!server.requests.contains { $0.path == "/feed" }, "no root probes after local success")
+        }
+        server.reset()
+        equal(try await d.find(server.url("/buttons")).map(\.url), [server.url("/main")], "verify hints despite broken declarations")
+        equal(server.requests.filter { $0.path == "/main" }.count, 1, "one request per unique URL")
+        check(server.peak <= 2, "limit concurrent probes")
+        equal(try await d.find(server.url("/header")).map(\.url), [server.url("/main")], "HTTP Link header")
+        server.reset()
+        equal(try await d.find(server.url("/stale")).map(\.url), [server.url("/feed")], "root fallback after broken hints")
+        equal(server.requests.filter { $0.path == "/stale/feed" }.count, 1, "skip guesses already checked as hints")
         equal(try await d.find(server.url("/")).map { URL(string: $0.url)!.path }, ["/main", "/comments"], "declared feeds, comments last")
         equal(try await d.find(server.url("/main")).count, 1, "feed address")
         equal(try await d.find(server.url("/latest")).map { URL(string: $0.url)!.path }, ["/latest"], "temporary redirect keeps the entered address")
@@ -112,6 +175,97 @@ func networkChecks() async {
         equal(try await d.find(server.url("/plain")).map { URL(string: $0.url)!.path }, ["/feed"], "common paths")
         equal(try await d.find("127.0.0.1:\(server.port)/main").count, 1, "address without a scheme falls back to http")
         do { _ = try await d.find(server.url("/private")); check(false, "403") } catch { if case DiscoveryError.needsLogin = error { check(true, "403") } else { check(false, "403") } }
+    }
+
+    await section("Feed directory") {
+        let page = URL(string: "https://news.example.org/blog?token=private#fragment")!
+        let query = "https://cloud.feedly.com/v3/search/feeds?query=news.example.org&count=20"
+        equal(FeedDirectory.query(for: page), query, "send just the hostname")
+        for address in ["http://localhost/", "http://127.0.0.1/", "https://[::1]/", "http://router.local/",
+                        "https://intranet/", "https://private.internal/", "https://me:pass@news.example.org/",
+                        "https://news.example.org:8080/"] {
+            equal(FeedDirectory.query(for: URL(string: address)!), nil, "skip directory for \(address)")
+        }
+        let index = Data("""
+            {"results":[
+             {"website":"https://news.example.org/blog/topic", "feedId":"feed/https://feeds.example.org/topic"},
+             {"website":"https://news.example.org/blog/", "feedId":"feed/http://127.0.0.1/private"},
+             {"website":"https://news.example.org/blog/", "feedId":"feed/https://feeds.example.org/stale"},
+             {"website":"https://news.example.org/blog/", "feedId":"feed/https://feeds.example.org/123"},
+             {"website":"https://news.example.org/blog/", "feedId":"feed/https://feeds.example.org/123"}
+            ]}
+            """.utf8)
+        let stale = "https://feeds.example.org/stale", good = "https://feeds.example.org/123"
+        equal(try FeedDirectory.candidates(index, page: page), [stale, good], "exact path, safe URLs, deduplicated")
+        let d = FeedDiscovery(http: HTTPClient())
+        defer { d.http.shutdown() }
+        var requests: [String] = []
+        let match = try await d.searchDirectory(page: page, excluding: []) { url in
+            requests.append(url)
+            let path = url == good ? "/blog/" : "/unrelated"
+            let rss = "<rss><channel><title>News</title><link>https://news.example.org\(path)</link></channel></rss>"
+            return HTTPReply(status: 200, headers: [:], data: url == query ? index : Data(rss.utf8),
+                             finalURL: URL(string: url)!, redirects: [])
+        }
+        equal(requests, [query, stale, good], "verify live metadata before accepting an indexed feed")
+        equal(match?.url, good, "external feed for this section")
+        equal(match?.foundViaDirectory, true, "label the directory result")
+        do {
+            _ = try await d.searchDirectory(page: page, excluding: []) { _ in throw URLError(.timedOut) }
+            check(false, "directory outage")
+        } catch DiscoveryError.directoryUnavailable { check(true, "report directory outage separately") }
+    }
+
+    await section("Feedly rate limits") {
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let pause = FeedDirectory.Cooldown()
+        equal(await pause.pause(retryAfter: " 300 ", now: now), now.addingTimeInterval(300), "seconds")
+        equal(await pause.pause(retryAfter: "30", now: now), now.addingTimeInterval(300), "never shorten a pause")
+        try await pause.check(now: now.addingTimeInterval(300))
+        equal(await pause.pause(retryAfter: "Tue, 14 Nov 2023 22:15:00 GMT", now: now), now.addingTimeInterval(100), "HTTP date")
+        try await pause.check(now: now.addingTimeInterval(100))
+        for value in [nil, "invalid", "-5", "99999999999999999999999"] {
+            equal(await pause.pause(retryAfter: value, now: now), now.addingTimeInterval(60), "default retry interval")
+            try await pause.check(now: now.addingTimeInterval(60))
+        }
+
+        let client = HTTPClient()
+        defer { client.shutdown() }
+        var calls = 0
+        let page = URL(string: "https://news.example.org/blog")!
+        func limited(_ url: String) -> HTTPReply {
+            calls += 1
+            return HTTPReply(status: 429, headers: ["retry-after": "300"], data: Data(), finalURL: URL(string: url)!, redirects: [])
+        }
+        var deadline: Date?
+        for _ in 1...2 {
+            let finder = FeedDiscovery(http: client, cooldown: pause)
+            do {
+                _ = try await finder.searchDirectory(page: page, excluding: [], fetch: limited)
+                check(false, "should report a rate limit")
+            } catch DiscoveryError.directoryRateLimited(let until) {
+                if let deadline { equal(until, deadline, "retry keeps the original deadline") }
+                else { check(until.timeIntervalSinceNow > 295, "honor the server wait"); deadline = until }
+            }
+        }
+        equal(calls, 1, "no second directory request during cooldown")
+        let finder = FeedDiscovery(http: client, cooldown: pause)
+        let server = try LoopbackServer()
+        await server.start { _ in .init(body: feed(1)) }
+        defer { server.stop() }
+        equal(try await finder.find(server.url("/feed")).count, 1, "direct feeds work during cooldown")
+        try await pause.check(now: Date().addingTimeInterval(301))
+        let result = try await finder.searchDirectory(page: page, excluding: []) { url in
+            if url.contains("/v3/search/feeds") {
+                calls += 1
+                let entry = #"{"results":[{"website":"https://news.example.org/blog","feedId":"feed/https://feeds.example.org/news"}]}"#
+                return HTTPReply(status: 200, headers: [:], data: Data(entry.utf8), finalURL: URL(string: url)!, redirects: [])
+            }
+            return limited(url)
+        }
+        check(result == nil && calls == 3, "resume after expiry and try the publisher")
+        try await pause.check()
+        check(true, "a publisher 429 does not pause Feedly")
     }
 
     await section("Images") {

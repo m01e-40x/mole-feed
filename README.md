@@ -27,6 +27,18 @@ OPML transfers feeds and folders only. It leaves out read status, articles saved
 
 MoleFeed keeps refreshing feeds in the background after you close the window. The Dock icon shows the unread count. Press **Cmd+Q** to quit.
 
+## Finding feeds
+
+In **Follow Sources**, paste a website address or a direct RSS, Atom, or JSON Feed URL and click **Find**. For a blog or topic, start with that section’s URL.
+
+MoleFeed checks the page and its HTTP headers for feed links, including RSS buttons that point to other domains. If none work, it tries common feed paths in the current directory and then at the site root. It verifies each result before showing it. Check the title and recent articles before following a feed, since a site-wide feed may cover more than the topic you entered.
+
+If those checks fail, MoleFeed can search [Feedly’s public feed directory](https://developers-internal.feedly.com/v3/search/). This fallback is on by default. Uncheck **If needed, search Feedly using only the site’s hostname** before clicking **Find** to disable it. MoleFeed remembers your choice.
+
+The search query contains only the hostname after redirects. The path, query parameters, and fragment stay out of the search request. MoleFeed skips IP addresses, single-label hosts, common local suffixes, credentials, and nonstandard ports. It checks the website address in the listing and in the downloaded feed against the page’s hostname and path. Matching results show **Found via Feedly**. Regular refreshes go directly to the feed.
+
+If the directory has no matching entry or is unavailable, paste the direct feed URL.
+
 ## Library storage and backups
 
 By default, MoleFeed stores your library in `~/Library/Application Support/io.molefeed.app/MoleFeed Library/`. The `Database` folder holds subscriptions, articles, and read status. The `Cache` folder holds images and icons.

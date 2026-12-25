@@ -29,6 +29,7 @@ final class HTTPClient: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     private struct Job {
         var data = Data()
         var limit: Int
+        var allowRedirect: (@Sendable (URL) -> Bool)?
         var redirects: [Int] = []
         var failure: Error?
         var done: CheckedContinuation<HTTPReply, Error>
@@ -53,9 +54,11 @@ final class HTTPClient: NSObject, URLSessionDataDelegate, @unchecked Sendable {
         session = URLSession(configuration: c, delegate: self, delegateQueue: nil)
     }
 
-    func get(_ url: String, headers: [String: String] = [:], limit: Int) async throws -> HTTPReply {
+    func get(_ url: String, headers: [String: String] = [:], limit: Int, timeout: TimeInterval? = nil,
+             allowRedirect: (@Sendable (URL) -> Bool)? = nil) async throws -> HTTPReply {
         guard let u = URL(string: url), ["http", "https"].contains(u.scheme?.lowercased()) else { throw HTTPError.badURL }
         var request = URLRequest(url: u)
+        if let timeout { request.timeoutInterval = timeout }
         request.setValue(Tuning.userAgent, forHTTPHeaderField: "User-Agent")
         for (k, v) in headers { request.setValue(v, forHTTPHeaderField: k) }
         let handle = Handle(), ready = request
@@ -66,7 +69,7 @@ final class HTTPClient: NSObject, URLSessionDataDelegate, @unchecked Sendable {
                     guard !closed, !handle.cancelled else { return false }
                     let task = session.dataTask(with: ready)
                     handle.task = task
-                    jobs[task.taskIdentifier] = Job(limit: limit, done: c)
+                    jobs[task.taskIdentifier] = Job(limit: limit, allowRedirect: allowRedirect, done: c)
                     task.resume()
                     return true
                 }
@@ -112,6 +115,11 @@ final class HTTPClient: NSObject, URLSessionDataDelegate, @unchecked Sendable {
 
     func urlSession(_ s: URLSession, task: URLSessionTask, willPerformHTTPRedirection r: HTTPURLResponse, newRequest: URLRequest,
                     completionHandler: @escaping (URLRequest?) -> Void) {
+        let allowRedirect = lock.withLock { jobs[task.taskIdentifier]?.allowRedirect }
+        guard let destination = newRequest.url, allowRedirect?(destination) != false else {
+            completionHandler(nil)
+            return
+        }
         let ok = lock.withLock { () -> Bool in
             jobs[task.taskIdentifier]?.redirects.append(r.statusCode)
             let ok = (jobs[task.taskIdentifier]?.redirects.count ?? 0) <= 10 && ["http", "https"].contains(newRequest.url?.scheme?.lowercased())
