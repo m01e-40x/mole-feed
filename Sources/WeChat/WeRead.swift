@@ -8,7 +8,7 @@ enum WeReadFailure: LocalizedError, Equatable {
         case .account: "Paste a WeChat article link or an MP_WXS_ account ID."
         case .login: "Sign in to WeRead in Follow Sources, then try again."
         case .limited: "WeRead has limited requests (429). Please wait before trying again."
-        case .verification: "WeRead requires additional verification (−2041). Open WeRead and check your account."
+        case .verification: "WeRead requires verification (−2041). Complete it in the WeRead window, then try again."
         case .unavailable: "WeRead did not return an article list for this account."
         case .incomplete: "WeRead returned an incomplete article list. Existing articles were kept."
         case .unexpected: "Unexpected response from WeRead. No articles were changed."
@@ -149,7 +149,7 @@ struct WeReadResponse: Sendable {
 }
 
 struct WeReadClient: Sendable {
-    enum Route: Equatable, Sendable { case list(Int), latest }
+    enum Route: Equatable, Sendable { case list(Int), latest, content(String) }
     typealias Request = @Sendable (WeReadAccount, Route) async throws -> WeReadResponse
     let request: Request
 
@@ -206,35 +206,88 @@ struct WeReadClient: Sendable {
         guard let id = json["reviewId"] as? String, id.hasPrefix(prefix),
               let title = json["title"] as? String else { throw WeReadFailure.empty }
         let token = String(id.dropFirst(prefix.count)).replacingOccurrences(of: "~", with: "_")
-        guard token.firstMatch(#"\A[A-Za-z0-9_-]{22}\z"#) != nil else { throw WeReadFailure.incomplete }
-        let original = (json["doc_url"] as? String)?.trimmed.nonEmpty ?? "https://mp.weixin.qq.com/s/" + token
+        let doc = (json["doc_url"] as? String)?.trimmed.nonEmpty
+        let original: String
+        let guid: String?
+        if token.firstMatch(#"\A[A-Za-z0-9_-]{22}\z"#) != nil {
+            original = doc ?? "https://mp.weixin.qq.com/s/" + token
+            guid = nil
+        } else {
+            // Newer WeRead IDs do not form public links. Read the article head to get its canonical link.
+            if let doc { original = doc } else { original = try await resolveLink(reviewId: id, account: account) }
+            guid = "weread:" + id
+        }
         let article = try WeChatArticle(publisher: json["name"] as? String ?? account.bookID, title: title,
                                         link: original, accountID: account.biz,
-                                        summary: json["digest"] as? String, cover: json["pic"] as? String)
+                                        summary: json["digest"] as? String, cover: json["pic"] as? String, guid: guid)
         return try WeChatSnapshot([article]).feed
     }
 
-    private func article(_ entry: Page.Group.Entry, date: Int64?, account: WeReadAccount) throws -> WeChatArticle {
+    private struct Candidate {
+        let reviewId: String
+        let publisher: String
+        let title: String
+        let summary: String?
+        let cover: String?
+        let published: Timestamp?
+    }
+
+    private enum Slot {
+        case ready(WeChatArticle)
+        case opaque(Candidate)
+    }
+
+    /// WeRead's newer article IDs do not form public links. Read the article head to get its canonical link.
+    private func resolveLink(reviewId: String, account: WeReadAccount) async throws -> String {
+        let reply = try await request(account, .content(reviewId))
+        switch reply.status {
+        case 401, 403: throw WeReadFailure.login
+        case 429: throw WeReadFailure.limited
+        case 200: break
+        default: throw WeReadFailure.unavailable
+        }
+        if let json = try? JSONSerialization.jsonObject(with: reply.data) as? [String: Any] {
+            let value = json["errCode"] ?? json["errcode"]
+            if Int(String(describing: value ?? "")) == -2041 { throw WeReadFailure.verification }
+            throw WeReadFailure.incomplete
+        }
+        let text = String(decoding: reply.data, as: UTF8.self).trimmed
+        guard let link = text.firstMatch(#"\Ahttps://mp\.weixin\.qq\.com/s\?[^\s]{1,2048}\z"#),
+              case .account(let resolved) = try? WeReadAccount.parse(link), resolved == account
+        else { throw WeReadFailure.incomplete }
+        return link
+    }
+
+    private func entry(_ entry: Page.Group.Entry, date: Int64?, account: WeReadAccount) throws -> (slot: Slot, guid: String) {
         guard let post = entry.review, let info = post.mpInfo, let title = info.title ?? post.title,
               let review = post.reviewId ?? entry.reviewId, !review.isEmpty else { throw WeReadFailure.incomplete }
         if review.hasPrefix("MP_WXS_"), !review.hasPrefix(account.bookID + "_") { throw WeChatError.mixedAccounts }
         guard let raw = [info.doc_url, info.docUrl, info.url, post.url, info.originalId].compactMap({ $0?.trimmed.nonEmpty }).first
         else { throw WeReadFailure.incomplete }
-        let link: String
+        let time = [info.time, post.createTime, date].compactMap { $0 }.first { $0 > 0 && $0 < 100_000_000_000 }
+        let name = info.mp_name?.trimmed.nonEmpty ?? info.mpName?.trimmed.nonEmpty ?? account.bookID
+        let link: String?
         if raw.hasPrefix("/s") { link = "https://mp.weixin.qq.com" + raw }
         else if raw.hasPrefix("__biz=") { link = "https://mp.weixin.qq.com/s?" + raw }
         else if raw.firstMatch(#"\A[A-Za-z0-9_~-]{22}\z"#) != nil {
             link = "https://mp.weixin.qq.com/s/" + raw.replacingOccurrences(of: "~", with: "_")
-        } else { link = raw }
-        let time = [info.time, post.createTime, date].compactMap { $0 }.first { $0 > 0 && $0 < 100_000_000_000 }
-        let name = info.mp_name?.trimmed.nonEmpty ?? info.mpName?.trimmed.nonEmpty ?? account.bookID
-        return try WeChatArticle(publisher: name, title: title, link: link, accountID: account.biz,
-                                 summary: info.content, cover: info.pic_url ?? info.picUrl, published: time)
+        } else if FeedParser.isHTTP(raw) { link = raw }
+        else { link = nil }
+        if let link {
+            let post = try WeChatArticle(publisher: name, title: title, link: link, accountID: account.biz,
+                                         summary: info.content, cover: info.pic_url ?? info.picUrl, published: time)
+            guard let guid = post.item.guid else { throw WeReadFailure.incomplete }
+            return (.ready(post), guid)
+        }
+        let reviewId = review.hasPrefix(account.bookID + "_") ? review : account.bookID + "_" + raw
+        let candidate = Candidate(reviewId: reviewId, publisher: name, title: title, summary: info.content,
+                                  cover: info.pic_url ?? info.picUrl, published: time)
+        return (.opaque(candidate), "weread:" + reviewId)
     }
 
     /// Offset counts publication groups. A single group can contain multiple articles.
-    func fetch(_ account: WeReadAccount, known: Set<String> = []) async throws -> ParsedFeed {
-        var articles = [WeChatArticle]()
+    func fetch(_ account: WeReadAccount, known: [String: String] = [:]) async throws -> ParsedFeed {
+        var slots: [(slot: Slot, guid: String)] = []
         var offset = 0
         var seen = Set<String>()
         for page in 0..<5 {
@@ -250,20 +303,41 @@ struct WeReadClient: Sendable {
             var overlap = false
             for group in batch {
                 // The first-sync limit is a soft boundary between pushes, never inside one.
-                if known.isEmpty && articles.count >= 20 { break }
+                if known.isEmpty && slots.count >= 20 { break }
                 guard let entries = group.subReviews, !entries.isEmpty else { throw WeReadFailure.incomplete }
                 for entry in entries {
-                    let post = try article(entry, date: group.createTime, account: account)
-                    guard let guid = post.item.guid, seen.insert(guid).inserted else { continue }
-                    overlap = overlap || known.contains(guid)
-                    articles.append(post)
+                    let (slot, guid) = try self.entry(entry, date: group.createTime, account: account)
+                    guard seen.insert(guid).inserted else { continue }
+                    overlap = overlap || known[guid] != nil
+                    slots.append((slot, guid))
                 }
             }
-            if overlap || (known.isEmpty && articles.count >= 20) || (json["hasMore"] as? NSNumber)?.intValue == 0 { break }
+            if overlap || (known.isEmpty && slots.count >= 20) || (json["hasMore"] as? NSNumber)?.intValue == 0 { break }
             guard seen.count > previousCount, page < 4 else { throw WeReadFailure.incomplete }
             offset += batch.count
         }
-        guard !articles.isEmpty else { throw WeReadFailure.empty }
+        guard !slots.isEmpty else { throw WeReadFailure.empty }
+        var articles = [WeChatArticle]()
+        articles.reserveCapacity(slots.count)
+        for (slot, guid) in slots {
+            try Task.checkCancellation()
+            switch slot {
+            case .ready(let post):
+                articles.append(post)
+            case .opaque(let candidate):
+                if let stored = known[guid]?.trimmed.nonEmpty,
+                   let post = try? WeChatArticle(publisher: candidate.publisher, title: candidate.title, link: stored,
+                                                 accountID: account.biz, summary: candidate.summary, cover: candidate.cover,
+                                                 published: candidate.published, guid: guid) {
+                    articles.append(post)
+                } else {
+                    let link = try await resolveLink(reviewId: candidate.reviewId, account: account)
+                    articles.append(try WeChatArticle(publisher: candidate.publisher, title: candidate.title, link: link,
+                                                      accountID: account.biz, summary: candidate.summary, cover: candidate.cover,
+                                                      published: candidate.published, guid: guid))
+                }
+            }
+        }
         return try WeChatSnapshot(articles).feed
     }
 

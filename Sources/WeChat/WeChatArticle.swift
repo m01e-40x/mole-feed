@@ -20,7 +20,7 @@ struct WeChatArticle {
 
     /// Build a preview from a listing without loading the article page.
     init(publisher: String, title: String, link: String, accountID: String? = nil,
-         summary: String? = nil, cover: String? = nil, published: Timestamp? = nil) throws {
+         summary: String? = nil, cover: String? = nil, published: Timestamp? = nil, guid: String? = nil) throws {
         guard let name = publisher.trimmed.nonEmpty, let title = title.trimmed.nonEmpty else {
             throw WeChatError.missingArticle
         }
@@ -37,7 +37,7 @@ struct WeChatArticle {
             let excerpt = text.count > 280 ? String(text.prefix(279)) + "…" : text
             preview += "<p>\(HTMLText.escape(excerpt))</p>"
         }
-        item = ParsedItem(guid: address.guid, link: address.link, title: title, html: preview, published: published)
+        item = ParsedItem(guid: guid ?? address.guid, link: address.link, title: title, html: preview, published: published)
     }
 
     init(html: String) throws {

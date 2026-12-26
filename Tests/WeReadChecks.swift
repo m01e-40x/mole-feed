@@ -89,8 +89,56 @@ func weReadChecks() async {
         } catch WeReadFailure.account { check(true, "reject ambiguous account") }
         let responses = Replies([(.list(0), listing(Array(1...22)))])
         let result = try await responses.client.discover(link, http: http, history: true)
-        equal(result.latest, ["Post 1", "Post 2", "Post 3"], "preview latest posts")
+        equal(result.latest, ["WeRead history · 22 articles", "Post 1", "Post 2", "Post 3"], "preview history posts")
         equal(result.url, account.key, "only store stable key")
+        equal(result.weChatPreview?.items.count, 22, "history preview can backfill an existing subscription")
+    }
+
+    await section("WeRead reader page links") {
+        let reader = "https://weread.qq.com/web/mp/reader/5704236224d505f5758535f33393036343139393532ce2"
+        equal(WeReadBrowser.readerLink(reader)?.absoluteString, reader, "accept reader page link")
+        for bad in ["http://weread.qq.com/web/mp/reader/abcdefgh",
+                    "https://weread.qq.com.example.org/web/mp/reader/abcdefgh",
+                    "https://weread.qq.com/web/mp/reader/",
+                    "https://weread.qq.com/web/mp/articles?bookId=MP_WXS_1",
+                    "https://weread.qq.com/web/mp/reader/abcdefgh/extra",
+                    "javascript:alert(1)"] {
+            check(WeReadBrowser.readerLink(bad) == nil, "reject non-reader link: \(bad)")
+        }
+    }
+
+    await section("WeRead opaque article IDs") {
+        let account = try WeReadAccount(id: "MP_WXS_123")
+        let opaque = "WR" + String(repeating: "x", count: 73)
+        let reviewId = "MP_WXS_123_" + opaque
+        let link = "https://mp.weixin.qq.com/s?__biz=MTIz&mid=9&idx=1&sn=abc"
+        let list = reply("""
+        {"reviews":[{"createTime":1700000000,"subReviews":[{"review":{"reviewId":"\(reviewId)",
+            "mpInfo":{"title":"Opaque","originalId":"\(opaque)","mp_name":"News","content":"Preview","time":1700000000}}}]}],"hasMore":0}
+        """)
+        let source = Replies([(.list(0), list), (.content(reviewId), reply(link))])
+        let feed = try await source.client.fetch(account)
+        equal(feed.items.map(\.link), [link], "opaque id resolved to a public link")
+        equal(feed.items.map(\.guid), ["weread:" + reviewId], "stable identity from reviewId")
+        check(await source.finished(), "one content lookup")
+
+        let known = ["weread:" + reviewId: link]
+        let cached = Replies([(.list(0), list)])
+        let repeated = try await cached.client.fetch(account, known: known)
+        equal(repeated.items.map(\.link), [link], "stored link reused for known article")
+        check(await cached.finished(), "known opaque article needs no content lookup")
+
+        let denied = Replies([(.list(0), list), (.content(reviewId), reply(#"{"errCode":-2041}"#))])
+        do {
+            _ = try await denied.client.fetch(account)
+            check(false, "unexpected opaque success")
+        } catch let error as WeReadFailure { equal(error, .verification, "content verification") }
+
+        let latest = Replies([(.latest, reply("{\"reviewId\":\"\(reviewId)\",\"title\":\"Opaque\",\"name\":\"News\"}")),
+                              (.content(reviewId), reply(link))])
+        let latestFeed = try await latest.client.latest(account)
+        equal(latestFeed.items.first?.link, link, "opaque latest article link")
+        equal(latestFeed.items.first?.guid, "weread:" + reviewId, "opaque latest identity")
     }
 
     await section("WeChat short-link metadata and errors") {
@@ -200,8 +248,8 @@ func weReadChecks() async {
             let reader = library.reader
             let key = Identity.normalize(link)!
             for input in [link, link + "?scene=20#rd", link + "/"] {
-                let match = try await source.client.discover(input, http: offline, history: true, reader: reader)
-                equal(match.url, account.latestKey, "existing subscription wins regardless of history toggle")
+                let match = try await source.client.discover(input, http: offline, history: false, reader: reader)
+                equal(match.url, account.latestKey, "existing subscription wins without network")
                 equal(match.title, "News", "local publisher")
                 equal(match.latest.count, 2, "include local article titles")
             }

@@ -196,7 +196,7 @@ actor RefreshCoordinator {
                     feed = latest
                 }
             } else {
-                let known = try await store.recentWeChatGUIDs(t.id)
+                let known = try await store.recentWeChatArticles(t.id)
                 feed = try await weRead.fetch(account, known: known)
             }
             guard !closed else { return }

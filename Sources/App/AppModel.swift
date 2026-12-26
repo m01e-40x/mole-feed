@@ -836,6 +836,9 @@ final class AppModel {
     func syncWeChat(_ preview: ParsedFeed, feed: Feed, url: String) async -> Bool {
         guard let l = library, let account = try? WeReadAccount(key: feed.url), (try? WeReadAccount(key: url)) == account else { return false }
         do {
+            if feed.url != url {
+                guard try await l.store.changeURL(feed.id, url) else { return false }
+            }
             let now = Date().timestamp
             let result = try await l.store.ingest(feedID: feed.id, feed: preview, meta: FetchMetadata(),
                                                   now: now, nextFetch: now + Settings.interval)

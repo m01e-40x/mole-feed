@@ -59,7 +59,7 @@ struct FollowView: View {
                     }
                 }
                 Text((address.trimmed.hasPrefix(WeReadAccount.prefix) ? !address.trimmed.hasPrefix(WeReadAccount.latestPrefix) : includeHistory)
-                     ? "WeRead may require additional verification."
+                     ? "Reads the account’s article list from WeRead. WeRead may ask you to verify in its window; the first import can take about a minute."
                      : "Latest post and linked collection only. Other articles in the same push may be missed.")
                     .font(.caption).foregroundStyle(.secondary)
             } else { directoryToggle }
@@ -123,7 +123,17 @@ struct FollowView: View {
                 Spacer()
                 if let e = existing(f) {
                     Text("Following").foregroundStyle(.secondary)
-                    if let preview = f.weChatPreview, e.url == f.url {
+                    let isHistory = f.url.hasPrefix(WeReadAccount.prefix) && !f.url.hasPrefix(WeReadAccount.latestPrefix)
+                    if isHistory, let preview = f.weChatPreview {
+                        Button(e.url == f.url ? "Sync History" : "Use WeRead History") {
+                            Task {
+                                if await model.syncWeChat(preview, feed: e, url: f.url) {
+                                    dismiss()
+                                    model.go(.scope(.feed(e.id)))
+                                }
+                            }
+                        }.buttonStyle(.borderedProminent)
+                    } else if let preview = f.weChatPreview, e.url == f.url {
                         Button("Sync Collection") {
                             Task {
                                 if await model.syncWeChat(preview, feed: e, url: f.url) {

@@ -200,9 +200,12 @@ actor Store {
         return id.flatMap { WeChatCollection(account: account, id: $0) }
     }
 
-    func recentWeChatGUIDs(_ feedID: Int64) throws -> Set<String> {
-        let keys = try db.query("SELECT identity_key FROM article WHERE feed_id=? ORDER BY id DESC LIMIT 100", feedID) { $0.text(0) }
-        return Set(keys.compactMap { $0.hasPrefix("g:") ? String($0.dropFirst(2)) : nil })
+    /// Recent articles keyed by identity, with their stored URLs so history refreshes can reuse links.
+    func recentWeChatArticles(_ feedID: Int64) throws -> [String: String] {
+        let rows = try db.query("SELECT identity_key, url FROM article WHERE feed_id=? ORDER BY id DESC LIMIT 100", feedID) { ($0.text(0), $0.optText(1)) }
+        var out = [String: String]()
+        for (key, url) in rows where key.hasPrefix("g:") { out[String(key.dropFirst(2))] = url ?? "" }
+        return out
     }
 
     struct FetchTarget: Sendable {
