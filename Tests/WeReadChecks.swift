@@ -139,6 +139,51 @@ func weReadChecks() async {
         let latestFeed = try await latest.client.latest(account)
         equal(latestFeed.items.first?.link, link, "opaque latest article link")
         equal(latestFeed.items.first?.guid, "weread:" + reviewId, "opaque latest identity")
+
+        // A transient page without a canonical link is retried once.
+        let transient = Replies([(.list(0), list), (.content(reviewId), reply("<html>no link</html>")),
+                                 (.content(reviewId), reply(link))])
+        let recovered = try await transient.client.fetch(account)
+        equal(recovered.items.map(\.link), [link], "missing link retried once")
+        check(await transient.finished(), "retry used one more content lookup")
+
+        // A removed article without a readable link is skipped instead of failing the whole batch.
+        let otherOpaque = "WR" + String(repeating: "y", count: 73)
+        let otherReview = "MP_WXS_123_" + otherOpaque
+        let mixed = reply("""
+        {"reviews":[{"createTime":1700000000,"subReviews":[
+            {"review":{"reviewId":"\(reviewId)","mpInfo":{"title":"Removed","originalId":"\(opaque)","mp_name":"News","time":1700000000}}},
+            {"review":{"reviewId":"\(otherReview)","mpInfo":{"title":"Kept","originalId":"\(otherOpaque)","mp_name":"News","time":1700000000}}}
+        ]}],"hasMore":0}
+        """)
+        let skip = Replies([(.list(0), mixed),
+                            (.content(reviewId), reply("<html>no link</html>")),
+                            (.content(reviewId), reply("<html>no link</html>")),
+                            (.content(otherReview), reply(link))])
+        let partial = try await skip.client.fetch(account)
+        equal(partial.items.map(\.title), ["Kept"], "unreadable article skipped")
+        equal(partial.items.map(\.link), [link], "remaining article keeps its link")
+        check(await skip.finished(), "batch continues after a missing link")
+
+        // Follow Sources reuses stored links for an account already followed in history mode.
+        let previewLinks = Replies([(.list(0), list)])
+        let previewed = try await previewLinks.client.fetch(account, links: known)
+        equal(previewed.items.map(\.link), [link], "preview reuses stored links")
+        check(await previewLinks.finished(), "preview links need no content lookup")
+
+        let library = try Library(root: temporary().appending(path: Library.folderName))
+        let now = Date().timestamp
+        let id = try await library.store.follow(url: account.key, title: "News", siteURL: nil, folderID: nil).id
+        _ = try await library.store.ingest(feedID: id, feed: feed, meta: FetchMetadata(), now: now, nextFetch: now + 3600)
+        equal(try await library.reader.recentWeChatLinks(account), ["weread:" + reviewId: link], "reader exposes stored history links")
+        let discoverPreview = Replies([(.list(0), list)])
+        let offline = HTTPClient()
+        offline.shutdown()
+        let found = try await discoverPreview.client.discover(account.bookID, http: offline, history: true, reader: library.reader)
+        equal(found.url, account.key, "history discovery keeps history key")
+        equal(found.weChatPreview?.items.map(\.link), [link], "discovery reuses stored links")
+        check(await discoverPreview.finished(), "discovery makes no content lookup for known articles")
+        await library.close()
     }
 
     await section("WeChat short-link metadata and errors") {

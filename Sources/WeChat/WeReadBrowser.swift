@@ -248,7 +248,9 @@ extension WeReadClient {
         }
         try Task.checkCancellation()
         let useHistory = input.trimmed.hasPrefix(WeReadAccount.prefix) ? input.trimmed == account.key : history
-        var feed = try await useHistory ? fetch(account) : latest(account)
+        var storedLinks: [String: String] = [:]
+        if useHistory, let reader, let stored = try? await reader.recentWeChatLinks(account) { storedLinks = stored }
+        var feed = try await useHistory ? fetch(account, links: storedLinks) : latest(account)
         if !useHistory, let collection {
             let equivalent = feed.items.first?.link == sourceLink ? sourceGUID : nil
             feed = try await collection.supplement(feed, http: http, equivalent: equivalent)

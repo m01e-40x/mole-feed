@@ -112,6 +112,17 @@ actor Reader {
 
     func rows(_ ids: [Int64]) throws -> [Int64: ArticleRow] { try Queries.rows(db, ids) }
 
+    /// Stored URLs for an account already followed in WeRead history mode.
+    func recentWeChatLinks(_ account: WeReadAccount) throws -> [String: String] {
+        let rows = try db.query("""
+            SELECT a.identity_key, a.url FROM article a JOIN feed f ON f.id=a.feed_id
+            WHERE f.url=? AND f.unfollowed_at IS NULL ORDER BY a.id DESC LIMIT 100
+            """, account.key) { ($0.text(0), $0.optText(1)) }
+        var out = [String: String]()
+        for (key, url) in rows where key.hasPrefix("g:") { out[String(key.dropFirst(2))] = url ?? "" }
+        return out
+    }
+
     /// An ordinary RSS feed may link to the same article. Only a native subscription identifies its publisher.
     func weReadMatch(linkKey: String) throws -> DiscoveredFeed? {
         let matches = try db.query("""

@@ -214,7 +214,13 @@ struct WeReadClient: Sendable {
             guid = nil
         } else {
             // Newer WeRead IDs do not form public links. Read the article head to get its canonical link.
-            if let doc { original = doc } else { original = try await resolveLink(reviewId: id, account: account) }
+            if let doc {
+                original = doc
+            } else if let link = try await resolveLink(reviewId: id, account: account) {
+                original = link
+            } else {
+                throw WeReadFailure.incomplete
+            }
             guid = "weread:" + id
         }
         let article = try WeChatArticle(publisher: json["name"] as? String ?? account.bookID, title: title,
@@ -238,24 +244,32 @@ struct WeReadClient: Sendable {
     }
 
     /// WeRead's newer article IDs do not form public links. Read the article head to get its canonical link.
-    private func resolveLink(reviewId: String, account: WeReadAccount) async throws -> String {
-        let reply = try await request(account, .content(reviewId))
-        switch reply.status {
-        case 401, 403: throw WeReadFailure.login
-        case 429: throw WeReadFailure.limited
-        case 200: break
-        default: throw WeReadFailure.unavailable
+    /// Articles whose WeRead page has no usable link (for example a removed post) return nil after one retry.
+    private func resolveLink(reviewId: String, account: WeReadAccount) async throws -> String? {
+        for attempt in 0..<2 {
+            let reply = try await request(account, .content(reviewId))
+            switch reply.status {
+            case 401, 403: throw WeReadFailure.login
+            case 429: throw WeReadFailure.limited
+            case 200: break
+            default:
+                if attempt == 0 { continue }
+                throw WeReadFailure.unavailable
+            }
+            if let json = try? JSONSerialization.jsonObject(with: reply.data) as? [String: Any] {
+                let value = json["errCode"] ?? json["errcode"]
+                if Int(String(describing: value ?? "")) == -2041 { throw WeReadFailure.verification }
+                if attempt == 0 { continue }
+                return nil
+            }
+            let text = String(decoding: reply.data, as: UTF8.self).trimmed
+            if let link = text.firstMatch(#"\Ahttps://mp\.weixin\.qq\.com/s\?[^\s]{1,2048}\z"#),
+               case .account(let resolved) = try? WeReadAccount.parse(link), resolved == account {
+                return link
+            }
+            if attempt == 0 { continue }
         }
-        if let json = try? JSONSerialization.jsonObject(with: reply.data) as? [String: Any] {
-            let value = json["errCode"] ?? json["errcode"]
-            if Int(String(describing: value ?? "")) == -2041 { throw WeReadFailure.verification }
-            throw WeReadFailure.incomplete
-        }
-        let text = String(decoding: reply.data, as: UTF8.self).trimmed
-        guard let link = text.firstMatch(#"\Ahttps://mp\.weixin\.qq\.com/s\?[^\s]{1,2048}\z"#),
-              case .account(let resolved) = try? WeReadAccount.parse(link), resolved == account
-        else { throw WeReadFailure.incomplete }
-        return link
+        return nil
     }
 
     private func entry(_ entry: Page.Group.Entry, date: Int64?, account: WeReadAccount) throws -> (slot: Slot, guid: String) {
@@ -286,7 +300,9 @@ struct WeReadClient: Sendable {
     }
 
     /// Offset counts publication groups. A single group can contain multiple articles.
-    func fetch(_ account: WeReadAccount, known: [String: String] = [:]) async throws -> ParsedFeed {
+    /// - Parameter known: Identities already stored for this feed with their URLs. Scanning stops at an overlap.
+    /// - Parameter links: Stored URLs to reuse for opaque articles without treating them as an overlap.
+    func fetch(_ account: WeReadAccount, known: [String: String] = [:], links: [String: String] = [:]) async throws -> ParsedFeed {
         var slots: [(slot: Slot, guid: String)] = []
         var offset = 0
         var seen = Set<String>()
@@ -325,19 +341,19 @@ struct WeReadClient: Sendable {
             case .ready(let post):
                 articles.append(post)
             case .opaque(let candidate):
-                if let stored = known[guid]?.trimmed.nonEmpty,
+                if let stored = (known[guid] ?? links[guid])?.trimmed.nonEmpty,
                    let post = try? WeChatArticle(publisher: candidate.publisher, title: candidate.title, link: stored,
                                                  accountID: account.biz, summary: candidate.summary, cover: candidate.cover,
                                                  published: candidate.published, guid: guid) {
                     articles.append(post)
-                } else {
-                    let link = try await resolveLink(reviewId: candidate.reviewId, account: account)
+                } else if let link = try await resolveLink(reviewId: candidate.reviewId, account: account) {
                     articles.append(try WeChatArticle(publisher: candidate.publisher, title: candidate.title, link: link,
                                                       accountID: account.biz, summary: candidate.summary, cover: candidate.cover,
                                                       published: candidate.published, guid: guid))
                 }
             }
         }
+        guard !articles.isEmpty else { throw WeReadFailure.incomplete }
         return try WeChatSnapshot(articles).feed
     }
 
