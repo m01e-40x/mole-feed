@@ -7,6 +7,8 @@ struct DiscoveredFeed: Identifiable, Hashable, Sendable {
     var siteURL: String?
     var latest: [String]
     var foundViaDirectory = false
+    var weChatPreview: ParsedFeed?
+    var localWeChatMatch = false
 }
 
 enum DiscoveryError: Error, LocalizedError {

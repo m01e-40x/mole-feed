@@ -10,7 +10,7 @@ app="$stage/MoleFeed.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 
 xcrun swiftc "${flags[@]}" -Osize -wmo -num-threads 8 -module-name MoleFeed -Xlinker -dead_strip \
-    Sources/Core/*.swift Sources/App/*.swift -o "$app/Contents/MacOS/MoleFeed"
+    Sources/Core/*.swift Sources/App/*.swift Sources/WeChat/*.swift -o "$app/Contents/MacOS/MoleFeed"
 strip -x "$app/Contents/MacOS/MoleFeed"
 
 cp Resources/Info.plist "$app/Contents/Info.plist"

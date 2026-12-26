@@ -15,7 +15,7 @@ cp -R build/MoleFeed.app "$app"
 /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $id" -c "Delete :CFBundleURLTypes" -c "Delete :CFBundleDocumentTypes" "$app/Contents/Info.plist"
 codesign --force --sign - "$app" 2>/dev/null
 
-xcrun swiftc "${flags[@]}" -Onone -j8 -module-name MoleFeedCLI Sources/Core/*.swift Sources/CLI/main.swift -o "$stage/cli"
+xcrun swiftc "${flags[@]}" -Onone -j8 -module-name MoleFeedCLI Sources/Core/*.swift Sources/WeChat/*.swift Sources/CLI/main.swift -o "$stage/cli"
 "$stage/cli" "$library" stats >/dev/null
 sqlite3 "$library/Database/molefeed.sqlite" <<SQL
 BEGIN;

@@ -29,9 +29,11 @@ enum ReaderTemplate {
     })();
     """
 
-    static func html(_ a: ArticleRow, _ c: HTMLSanitizer.Output, source: String, token: String, nonce: String) -> String {
+    static func html(_ a: ArticleRow, _ c: HTMLSanitizer.Output, source: String, token: String, nonce: String,
+                     firstSeen: Bool = false) -> String {
         let esc = HTMLText.escape
-        let byline = [source, a.author.flatMap { $0 == source ? nil : "by \($0)" }, TimeText.full.string(from: Date(a.date))].compactMap { $0?.nonEmpty }.map(esc).joined(separator: " <i>•</i> ")
+        let date = (firstSeen ? "First seen " : "") + TimeText.full.string(from: Date(a.date))
+        let byline = [source, a.author.flatMap { $0 == source ? nil : "by \($0)" }, date].compactMap { $0?.nonEmpty }.map(esc).joined(separator: " <i>•</i> ")
         let cjk = c.cjkRatio > 0.25
         let family = Settings.serif ? "CJK, ui-serif, Georgia, serif" : "-apple-system, 'PingFang SC', sans-serif"
         let size = Settings.fontSize

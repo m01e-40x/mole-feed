@@ -833,6 +833,19 @@ final class AppModel {
         }
     }
 
+    func syncWeChat(_ preview: ParsedFeed, feed: Feed, url: String) async -> Bool {
+        guard let l = library, let account = try? WeReadAccount(key: feed.url), (try? WeReadAccount(key: url)) == account else { return false }
+        do {
+            let now = Date().timestamp
+            let result = try await l.store.ingest(feedID: feed.id, feed: preview, meta: FetchMetadata(),
+                                                  now: now, nextFetch: now + Settings.interval)
+            await reloadSubscriptions()
+            await reload(reset: false)
+            show(Toast(text: "Added \(result.inserted) articles from WeChat"))
+            return true
+        } catch { handle(error); return false }
+    }
+
     func follow(_ f: DiscoveredFeed, folder: Int64?) async -> Store.FollowResult? {
         guard let l = library else { return nil }
         do {
@@ -842,6 +855,13 @@ final class AppModel {
                 let v = ViewState(unreadOnly: false)
                 views[Scope.feed(id).key] = v
                 try await l.store.setViewState(.feed(id), v)
+            }
+            if let preview = f.weChatPreview {
+                let now = Date().timestamp
+                _ = try await l.store.ingest(feedID: r.id, feed: preview, meta: FetchMetadata(),
+                                             now: now, nextFetch: now + Settings.interval)
+                await reloadSubscriptions()
+                return r
             }
             await reloadSubscriptions()
             refresh([r.id])

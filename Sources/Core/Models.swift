@@ -20,7 +20,7 @@ enum Tuning {
     static let imageSizeLimit = 20 << 20
     static let initialUnreadDays: Timestamp = 7
     static let autoReadDays: Timestamp = 30
-    static let purgeDays: Timestamp = 90
+    static let purgeDays: Timestamp = 180
     static let recentlyReadDays: Timestamp = 30
     static let summaryLength = 300
     static let searchLimit = 500
@@ -142,6 +142,7 @@ struct ArticleRow: Identifiable, Sendable {
     var date: Timestamp
     var isRead: Bool
     var isSaved: Bool
+    var hasPublicationDate = false
 }
 
 struct ArticleContent: Sendable {
@@ -149,7 +150,7 @@ struct ArticleContent: Sendable {
     var baseURL: String?
 }
 
-struct ParsedItem: Sendable {
+struct ParsedItem: Hashable, Sendable {
     var guid: String?
     var link: String?
     var title = ""
@@ -161,7 +162,9 @@ struct ParsedItem: Sendable {
     var images: [String] = []
 }
 
-struct ParsedFeed: Sendable {
+struct ParsedFeed: Hashable, Sendable {
+    var weChatAlbum: String?
+    var weChatCoverAlias: String?
     var title = ""
     var siteURL: String?
     var imageURL: String?

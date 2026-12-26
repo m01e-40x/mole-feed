@@ -19,11 +19,11 @@ enum Queries {
 
     static func rows(_ db: Connection, _ ids: [Int64]) throws -> [Int64: ArticleRow] {
         let list = try db.query("""
-            SELECT id, feed_id, url, title, author, summary, thumbs, sort_date, is_read, saved_at IS NOT NULL
+            SELECT id, feed_id, url, title, author, summary, thumbs, sort_date, is_read, saved_at IS NOT NULL, published_at IS NOT NULL
             FROM article WHERE id IN (SELECT value FROM json_each(?))
             """, jsonIDs(ids)) { r in
             ArticleRow(id: r.int(0), feedID: r.int(1), url: r.optText(2), title: r.text(3), author: r.optText(4), summary: r.text(5),
-                       thumbs: r.text(6).split(separator: "\n").map(String.init), date: r.int(7), isRead: r.bool(8), isSaved: r.bool(9))
+                       thumbs: r.text(6).split(separator: "\n").map(String.init), date: r.int(7), isRead: r.bool(8), isSaved: r.bool(9), hasPublicationDate: r.bool(10))
         }
         return Dictionary(uniqueKeysWithValues: list.map { ($0.id, $0) })
     }
@@ -111,6 +111,21 @@ actor Reader {
     }
 
     func rows(_ ids: [Int64]) throws -> [Int64: ArticleRow] { try Queries.rows(db, ids) }
+
+    /// An ordinary RSS feed may link to the same article. Only a native subscription identifies its publisher.
+    func weReadMatch(linkKey: String) throws -> DiscoveredFeed? {
+        let matches = try db.query("""
+            SELECT f.id, f.url, coalesce(f.custom_title, f.title)
+            FROM feed f
+            WHERE f.url GLOB ? AND f.unfollowed_at IS NULL
+              AND EXISTS (SELECT 1 FROM article a WHERE a.feed_id=f.id AND a.link_key=?)
+            LIMIT 2
+            """, WeReadAccount.prefix + "*", linkKey) { ($0.int(0), $0.text(1), $0.text(2)) }
+        guard matches.count == 1, let (id, key, title) = matches.first,
+              (try? WeReadAccount(key: key)) != nil else { return nil }
+        let titles = try db.query("SELECT title FROM article WHERE feed_id=? ORDER BY sort_date DESC, id DESC LIMIT 3", id) { $0.text(0) }
+        return DiscoveredFeed(url: key, title: title, siteURL: nil, latest: titles, localWeChatMatch: true)
+    }
 
     /// Names of feeds that still have saved articles after the user unfollows them.
     func feedName(_ id: Int64) throws -> String? {

@@ -36,6 +36,7 @@ struct FollowView: View {
     @State private var found: [DiscoveredFeed] = []
     @State private var error: String?
     @State private var searching = false
+    @State private var includeHistory = false
     @State private var folder: Int64 = 0
     @State private var newFolder = ""
     @State private var task: Task<Void, Never>?
@@ -48,8 +49,20 @@ struct FollowView: View {
                 TextField("Paste a website or feed URL", text: $address).textFieldStyle(.roundedBorder).focused($focused).onSubmit(find)
                 Button("Find", action: find).disabled(address.trimmed.isEmpty || searching)
             }
-            Toggle("If needed, search Feedly using only the site’s hostname", isOn: $useDirectory)
-                .toggleStyle(.checkbox).font(.callout).disabled(searching)
+            if WeReadAccount.matches(address) {
+                HStack {
+                    Button("Sign in to WeRead") { WeReadBrowser.shared.showLogin() }
+                    if !address.trimmed.hasPrefix(WeReadAccount.prefix) {
+                        Toggle("WeRead history", isOn: $includeHistory)
+                            .disabled(searching)
+                            .onChange(of: includeHistory) { found = []; error = nil }
+                    }
+                }
+                Text((address.trimmed.hasPrefix(WeReadAccount.prefix) ? !address.trimmed.hasPrefix(WeReadAccount.latestPrefix) : includeHistory)
+                     ? "WeRead may require additional verification."
+                     : "Latest post and linked collection only. Other articles in the same push may be missed.")
+                    .font(.caption).foregroundStyle(.secondary)
+            } else { directoryToggle }
             if searching { HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Looking for feeds…").foregroundStyle(.secondary) } }
             if let error {
                 HStack(alignment: .firstTextBaseline) {
@@ -90,7 +103,17 @@ struct FollowView: View {
         .onDisappear { task?.cancel() }
     }
 
-    private func existing(_ f: DiscoveredFeed) -> Feed? { model.subs.feeds.values.first { FeedURL.key($0.url) == FeedURL.key(f.url) } }
+    private var directoryToggle: some View {
+        Toggle("If needed, search Feedly using only the site’s hostname", isOn: $useDirectory)
+            .toggleStyle(.checkbox).font(.callout).disabled(searching)
+    }
+
+    private func existing(_ f: DiscoveredFeed) -> Feed? {
+        if let account = try? WeReadAccount(key: f.url) {
+            return model.subs.feeds.values.first { (try? WeReadAccount(key: $0.url)) == account }
+        }
+        return model.subs.feeds.values.first { FeedURL.key($0.url) == FeedURL.key(f.url) }
+    }
 
     private func row(_ f: DiscoveredFeed) -> some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -100,6 +123,18 @@ struct FollowView: View {
                 Spacer()
                 if let e = existing(f) {
                     Text("Following").foregroundStyle(.secondary)
+                    if let preview = f.weChatPreview, e.url == f.url {
+                        Button("Sync Collection") {
+                            Task {
+                                if await model.syncWeChat(preview, feed: e, url: f.url) {
+                                    dismiss()
+                                    model.go(.scope(.feed(e.id)))
+                                }
+                            }
+                        }.buttonStyle(.borderedProminent)
+                    } else if f.localWeChatMatch && e.url.hasPrefix(WeReadAccount.latestPrefix) && !includeHistory {
+                        Button("Check Collection") { find(checkCollection: true) }
+                    }
                     Button("Open") { dismiss(); model.go(.scope(.feed(e.id))) }
                 } else {
                     Button("Follow") { follow(f) }.buttonStyle(.borderedProminent).disabled(folder == -1 && newFolder.trimmed.isEmpty)
@@ -112,7 +147,9 @@ struct FollowView: View {
         .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 8))
     }
 
-    private func find() {
+    private func find() { find(checkCollection: false) }
+
+    private func find(checkCollection: Bool) {
         guard !address.trimmed.isEmpty else { return }
         task?.cancel()
         error = nil
@@ -120,11 +157,19 @@ struct FollowView: View {
         searching = true
         task = Task { [address, useDirectory] in
             do {
-                let results = try await FeedDiscovery(http: model.http).find(address, useDirectory: useDirectory)
+                let results = try await discover(address, useDirectory: useDirectory, checkCollection: checkCollection)
                 if !Task.isCancelled { found = results }
             } catch { if !Task.isCancelled { self.error = error.localizedDescription } }
             if !Task.isCancelled { searching = false }
         }
+    }
+
+    private func discover(_ input: String, useDirectory: Bool, checkCollection: Bool) async throws -> [DiscoveredFeed] {
+        if WeReadAccount.matches(input) {
+            return [try await WeReadClient.live.discover(input, http: model.http, history: includeHistory,
+                                                         reader: checkCollection ? nil : model.library?.reader)]
+        }
+        return try await FeedDiscovery(http: model.http).find(input, useDirectory: useDirectory)
     }
 
     private func follow(_ f: DiscoveredFeed) {

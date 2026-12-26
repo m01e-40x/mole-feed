@@ -172,7 +172,9 @@ final class ReaderViewController: NSViewController, WKNavigationDelegate, WKUIDe
             guard !Task.isCancelled, shown == a.id, let web else { return }
             let token = UUID().uuidString, nonce = UUID().uuidString
             images.current = .init(token: token, urls: output.images, referer: a.url, pipeline: model.library?.images)
-            navigation = web.loadHTMLString(ReaderTemplate.html(a, output, source: model.feedName(a.feedID), token: token, nonce: nonce), baseURL: nil)
+            let firstSeen = !a.hasPublicationDate && model.subs.feeds[a.feedID]?.url.hasPrefix(WeReadAccount.latestPrefix) == true
+            let html = ReaderTemplate.html(a, output, source: model.feedName(a.feedID), token: token, nonce: nonce, firstSeen: firstSeen)
+            navigation = web.loadHTMLString(html, baseURL: nil)
             // Sanitize the next article ahead of time without downloading its images.
             if let id = model.following, prepared?.id != id, let n = model.article(id) {
                 let c = await model.content(id)

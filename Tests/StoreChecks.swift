@@ -129,11 +129,13 @@ func storeChecks() async {
         try await consistent(l, "cleanup")
 
         // Purged articles stay read if they reappear.
-        _ = try await ingest(l, g, [item("ancient", guid: "z", at: now - 200 * day)], at: now - 100 * day)
+        _ = try await ingest(l, g, [item("ancient", guid: "z", at: now - 200 * day),
+                                    item("recent old", guid: "w", at: now - 120 * day)], at: now - 100 * day)
         _ = try await ingest(l, g, [item("other", guid: "y", at: now)], at: now)
         try await l.store.execute("DELETE FROM meta WHERE key='maintained_at'")
         try await l.store.maintain(now: now, autoRead: true)
         equal(try await l.store.inspect("SELECT count(*) FROM article WHERE title='ancient'"), 0, "old read article is purged")
+        equal(try await l.store.inspect("SELECT count(*) FROM article WHERE title='recent old'"), 1, "articles younger than 180 days are kept")
         equal(try await ingest(l, g, [item("ancient", guid: "z", at: now - 200 * day)], at: now).inserted, 0, "and does not come back")
         try await consistent(l, "purge")
         await l.close()

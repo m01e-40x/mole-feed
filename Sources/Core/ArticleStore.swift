@@ -15,6 +15,11 @@ actor Store {
     init(path: String, backup: URL) throws {
         db = try Connection(path: path)
         try Schema.prepare(db, backupTo: backup)
+        try db.exec("""
+            CREATE TABLE IF NOT EXISTS wechat_collection(
+                feed_id INTEGER PRIMARY KEY REFERENCES feed(id) ON DELETE CASCADE,
+                account TEXT NOT NULL, album TEXT NOT NULL)
+            """)
     }
 
     /// All operations fail after closing. Create a new Library to reopen the database.
@@ -48,6 +53,11 @@ actor Store {
         let keys = Identity.keys(parsed.items, links: prepared.map(\.link), siteURL: site)
 
         return try db.transaction {
+            if let album = parsed.weChatAlbum {
+                let account = try WeReadAccount(key: known.url)
+                try db.run("INSERT OR REPLACE INTO wechat_collection(feed_id,account,album) VALUES(?,?,?)",
+                           feedID, account.bookID, album)
+            }
             var result = IngestResult(), seen: Set<String> = []
             for (i, p) in prepared.enumerated() {
                 let key = keys[i]
@@ -64,6 +74,12 @@ actor Store {
                               key.alternate.flatMap { $0.hasPrefix("h:") ? $0 : nil }) > 0 { continue }
                 try insert(feedID, p.item, key, p.link, p.base, p.hash, order: i, now: now, initial: known.first)
                 result.inserted += 1
+            }
+            if let alias = parsed.weChatCoverAlias, let primary = keys.first?.identity {
+                try db.run("""
+                    INSERT OR IGNORE INTO article_alias(feed_id,key,article_id)
+                    SELECT feed_id,?,id FROM article WHERE feed_id=? AND identity_key=?
+                    """, "g:" + alias, feedID, primary)
             }
             let title = parsed.title.nonEmpty ?? known.title
             try db.run("""
@@ -169,6 +185,25 @@ actor Store {
     }
 
     // MARK: Fetch status
+
+    func collectionAlias(_ feedID: Int64, cover: String?) throws -> String? {
+        guard let cover else { return nil }
+        return try db.one("""
+            SELECT substr(x.key,3) FROM article_alias x JOIN article a ON a.id=x.article_id
+            WHERE a.feed_id=? AND a.identity_key=? AND x.key LIKE 'g://mp.weixin.qq.com/s?%'
+            """, feedID, "g:" + cover) { $0.text(0) }
+    }
+
+    func collection(for feedID: Int64, account: WeReadAccount) throws -> WeChatCollection? {
+        let id = try db.one("SELECT album FROM wechat_collection WHERE feed_id=? AND account=?",
+                            feedID, account.bookID) { $0.text(0) }
+        return id.flatMap { WeChatCollection(account: account, id: $0) }
+    }
+
+    func recentWeChatGUIDs(_ feedID: Int64) throws -> Set<String> {
+        let keys = try db.query("SELECT identity_key FROM article WHERE feed_id=? ORDER BY id DESC LIMIT 100", feedID) { $0.text(0) }
+        return Set(keys.compactMap { $0.hasPrefix("g:") ? String($0.dropFirst(2)) : nil })
+    }
 
     struct FetchTarget: Sendable {
         var id: Int64

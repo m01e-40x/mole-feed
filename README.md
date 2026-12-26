@@ -39,6 +39,23 @@ The search query contains only the hostname after redirects. The path, query par
 
 If the directory has no matching entry or is unavailable, paste the direct feed URL.
 
+## WeChat Official Accounts
+
+MoleFeed can follow WeChat Official Accounts as feeds. In **Follow Sources**, paste a public WeChat article link or an account ID such as `MP_WXS_3906419952`, click **Find**, then **Follow**.
+
+- A long article link containing `__biz` identifies the publisher directly. For a short `/s/…` link, MoleFeed first checks your active WeChat subscriptions; if there is no local match, it reads the public article page. If WeChat requests verification, try a long link or an account ID.
+- Click **Sign in to WeRead** and sign in on Tencent’s page in the window that opens. WebKit keeps the session; MoleFeed does not store your password or send account queries to any third party. Never paste a cookie, token, or password into the address field.
+- Each default check reads the newest post from WeRead and, when the account links one, up to 20 recent articles from a public WeChat collection (合集). Use **Check Collection** for an existing subscription found by link, or **Sync Collection** to add older collection posts to an existing feed and remember it for future refreshes.
+- The title and **Visit Website** open the original WeChat URL in the default browser. Previews contain up to 280 characters of summary and may include a cover from `mmbiz.qpic.cn`. If a short link and a collection entry share a title, MoleFeed may fetch the public page to compare message IDs. It does not save the article body.
+- WeChat subscriptions use an internal `wechat://weread.qq.com/latest/MP_WXS_…` identifier (history subscriptions omit `latest/`). These identifiers survive OPML round trips in MoleFeed but will not refresh in other readers. The linked collection is stored in the local library and must be linked again after importing into a new library.
+
+Limits:
+
+- MoleFeed uses WeRead’s internal web interface, whose availability and response format can change. When a signed-in session is unavailable or WeRead asks for verification, the feed shows an error until you sign in again.
+- **WeRead history** is experimental. The list endpoint currently returns a WeRead verification error for our test account, so leave it off unless you want to try it. An incomplete fetch fails without committing partial results.
+- A collection may cover only one topic. Without a collection, or when a collection does not include every item from a push, only the newest post is available. Posts published between checks can be missed. WeRead may omit publication dates and summaries; **First seen** in the reader refers to the time MoleFeed first discovered a post.
+- Some WeRead records supply only a short-link identifier, so different URL forms for one article may produce duplicate rows.
+
 ## Library storage and backups
 
 By default, MoleFeed stores your library in `~/Library/Application Support/io.molefeed.app/MoleFeed Library/`. The `Database` folder holds subscriptions, articles, and read status. The `Cache` folder holds images and icons.
@@ -65,7 +82,7 @@ Press `?` in the app to see more shortcuts.
 ## Article retention
 
 - MoleFeed automatically marks unread articles older than 30 days as read. You can turn this off in Settings.
-- MoleFeed deletes read articles after 90 days unless you save them to **Read later**. Saved articles are kept indefinitely.
+- MoleFeed deletes read articles after 180 days (about six months) unless you save them to **Read later**. Saved articles are kept indefinitely.
 
 ## Known limitations
 
@@ -79,6 +96,7 @@ Press `?` in the app to see more shortcuts.
 | Directory | Contents |
 |---|---|
 | `Sources/Core` | Database access, feed fetching and parsing, HTML sanitization, image handling, and library storage. Independent of the UI. |
+| `Sources/WeChat` | WeChat Official Account subscriptions, WeRead web session, and public collections |
 | `Sources/App` | The macOS user interface |
 | `Sources/CLI` | Command-line tools for importing feeds, refreshing subscriptions, and measuring performance |
 | `Tests` | Test suites and sample data |
