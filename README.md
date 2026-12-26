@@ -11,6 +11,7 @@ You only need the Xcode Command Line Tools. The full Xcode app is optional.
 
 ```bash
 Scripts/build.sh          # Build the app at build/MoleFeed.app
+Scripts/build.sh --install  # Build, install to /Applications, and remove build products
 Scripts/test.sh           # Run offline checks (about 10 seconds)
 Scripts/test.sh --bench   # Also benchmark queries against 200,000 articles
 Scripts/measure.sh        # Measure app size, launch time, memory, and idle CPU usage (about 1 minute)

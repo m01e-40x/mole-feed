@@ -1,11 +1,24 @@
 #!/bin/bash
-# Build build/MoleFeed.app.
+# Build build/MoleFeed.app. Pass --install to install into /Applications and remove build products.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source Scripts/common.sh
+
+install=0
+case "${1:-}" in
+    "") ;;
+    --install) install=1 ;;
+    *) echo "usage: $0 [--install]" >&2; exit 2 ;;
+esac
+
 mkdir -p build
 stage="$(mktemp -d build/.staging.XXXXXX)"
-trap 'rm -rf "$stage"' EXIT
+installed_tmp=""
+cleanup() {
+    rm -rf "$stage"
+    if [ -n "$installed_tmp" ]; then rm -rf "$installed_tmp"; fi
+}
+trap cleanup EXIT
 app="$stage/MoleFeed.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 
@@ -35,6 +48,22 @@ cp build/AppIcon.icns "$app/Contents/Resources/"
 
 codesign --force --sign - --timestamp=none "$app"
 codesign --verify --strict "$app"
-rm -rf build/MoleFeed.app
-mv "$app" build/
-echo "$PWD/build/MoleFeed.app ($(du -sh build/MoleFeed.app | cut -f1 | tr -d ' '))"
+
+if [ "$install" = 1 ]; then
+    dest="/Applications"
+    [ -d "$dest" ] || { echo "$dest does not exist." >&2; exit 1; }
+    [ -w "$dest" ] || { echo "Cannot write to $dest. Check permissions and try again." >&2; exit 1; }
+    installed_tmp="$(mktemp -d "$dest/.molefeed.XXXXXX")"
+    ditto "$app" "$installed_tmp/MoleFeed.app"
+    codesign --verify --strict "$installed_tmp/MoleFeed.app"
+    rm -rf "$dest/MoleFeed.app"
+    mv "$installed_tmp/MoleFeed.app" "$dest/MoleFeed.app"
+    rmdir "$installed_tmp"
+    installed_tmp=""
+    echo "$dest/MoleFeed.app ($(du -sh "$dest/MoleFeed.app" | cut -f1 | tr -d ' '))"
+    rm -rf build
+else
+    rm -rf build/MoleFeed.app
+    mv "$app" build/
+    echo "$PWD/build/MoleFeed.app ($(du -sh build/MoleFeed.app | cut -f1 | tr -d ' '))"
+fi
