@@ -6,11 +6,10 @@ source Scripts/common.sh
 stage="$(mktemp -d)"
 trap 'rm -rf "$stage"' EXIT
 
-groups=(parser store network wechat)
+groups=(parser store network)
 optimize=(-Onone)
 if [ "${1:-}" = "--bench" ]; then groups+=(bench); optimize=(-O -wmo -num-threads 8); fi
-xcrun swiftc "${flags[@]}" "${optimize[@]}" -j8 -D CHECKS -module-name MoleFeedChecks \
-    Sources/Core/*.swift Sources/WeChat/*.swift Sources/App/{ReaderTemplate,Settings,Theme}.swift Tests/*.swift -o "$stage/checks"
+xcrun swiftc "${flags[@]}" "${optimize[@]}" -j8 -module-name MoleFeedChecks Sources/Core/*.swift Tests/*.swift -o "$stage/checks"
 
 # Run independent groups in parallel and print results by group.
 pids=()

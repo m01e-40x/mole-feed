@@ -160,10 +160,6 @@ actor RefreshCoordinator {
     }
 
     private func fetch(_ t: Store.FetchTarget, host: String) async {
-        if t.url.hasPrefix(WeReadAccount.prefix) {
-            await fetchWeChat(t, host: host)
-            return
-        }
         var headers = ["Accept": "application/rss+xml, application/atom+xml, application/feed+json, application/rdf+xml, application/xml;q=0.9, text/xml;q=0.9, */*;q=0.5"]
         headers["If-None-Match"] = t.etag
         headers["If-Modified-Since"] = t.lastModified
@@ -176,44 +172,6 @@ actor RefreshCoordinator {
         } catch {
             guard !closed, !(error is CancellationError) else { return }
             await networkFailure(error, t, host)
-        }
-    }
-
-    private var weRead = WeReadClient.live
-#if CHECKS
-    func useTestClient(_ client: WeReadClient) { weRead = client }
-#endif
-    private func fetchWeChat(_ t: Store.FetchTarget, host: String) async {
-        do {
-            let account = try WeReadAccount(key: t.url)
-            let feed: ParsedFeed
-            if t.url == account.latestKey {
-                let latest = try await weRead.latest(account)
-                if let collection = try await store.collection(for: t.id, account: account) {
-                    let alias = try await store.collectionAlias(t.id, cover: latest.items.first?.guid)
-                    feed = try await collection.supplement(latest, http: http, equivalent: alias)
-                } else {
-                    feed = latest
-                }
-            } else {
-                let known = try await store.recentWeChatArticles(t.id)
-                feed = try await weRead.fetch(account, known: known)
-            }
-            guard !closed else { return }
-            reachedAny = true
-            let now = Date().timestamp
-            let result = try await store.ingest(feedID: t.id, feed: feed, meta: FetchMetadata(), now: now, nextFetch: now + interval)
-            summary.inserted += result.inserted
-            summary.succeeded += 1
-        } catch {
-            guard !closed else { return }
-            let failure = error as? WeReadFailure
-            if failure == .limited || failure == .login || failure == .verification {
-                let until = Date().timestamp + (failure == .limited ? 3600 : 1800)
-                if failure == .limited { try? await store.pauseHost(host, until: until) }
-                await skipHost(host, until: until)
-            }
-            await fail(t, error.localizedDescription, retry: backoff(t))
         }
     }
 

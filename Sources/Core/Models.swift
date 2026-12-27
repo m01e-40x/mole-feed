@@ -142,7 +142,6 @@ struct ArticleRow: Identifiable, Sendable {
     var date: Timestamp
     var isRead: Bool
     var isSaved: Bool
-    var hasPublicationDate = false
 }
 
 struct ArticleContent: Sendable {
@@ -150,7 +149,7 @@ struct ArticleContent: Sendable {
     var baseURL: String?
 }
 
-struct ParsedItem: Hashable, Sendable {
+struct ParsedItem: Sendable {
     var guid: String?
     var link: String?
     var title = ""
@@ -162,9 +161,7 @@ struct ParsedItem: Hashable, Sendable {
     var images: [String] = []
 }
 
-struct ParsedFeed: Hashable, Sendable {
-    var weChatAlbum: String?
-    var weChatCoverAlias: String?
+struct ParsedFeed: Sendable {
     var title = ""
     var siteURL: String?
     var imageURL: String?

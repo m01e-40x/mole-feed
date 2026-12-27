@@ -27,7 +27,7 @@ enum OPML {
             guard n.name.lowercased() == "outline" else { return }
             let name = (n.attr("title")?.trimmed.nonEmpty ?? n.attr("text")?.trimmed.nonEmpty) ?? ""
             if let raw = n.attr("xmlUrl")?.trimmed {
-                guard let url = subscriptionURL(raw) else { out.invalid.append(name.nonEmpty ?? raw); return }
+                guard let url = FeedURL.clean(raw) else { out.invalid.append(name.nonEmpty ?? raw); return }
                 // Flatten nested folders into a single name such as “Parent / Child”.
                 let folder = path.joined(separator: " / ").nonEmpty
                 if let i = index[FeedURL.key(url)] {
@@ -46,13 +46,6 @@ enum OPML {
         }
         body.elements.forEach { visit($0, []) }
         return out
-    }
-
-    private static func subscriptionURL(_ raw: String) -> String? {
-        if raw.hasPrefix(WeReadAccount.prefix) {
-            return (try? WeReadAccount(key: raw)) == nil ? nil : raw
-        }
-        return FeedURL.clean(raw)
     }
 
     static func export(_ subs: Subscriptions) -> String {
