@@ -5,6 +5,10 @@ MoleFeed is a personal RSS reader for macOS with an interface inspired by Feedly
 - **Requirements** — A Mac with Apple silicon running macOS 14.4 or later.
 - **Dependencies** — MoleFeed uses Swift, AppKit, and the versions of SQLite, libxml2, and WebKit included with macOS. It has no third-party dependencies.
 
+## Screenshot
+
+![MoleFeed main window](docs/screenshot.png)
+
 ## Build and test
 
 You only need the Xcode Command Line Tools. The full Xcode app is optional.
